@@ -76,6 +76,8 @@ double bbox_transport_policy::admc_probability_at(const mesh::vector3& position_
     const double distance_into_buffer_um = std::max(0.0, *std::max_element(distances_outside.begin(),
                                                                            distances_outside.end()));
     const double buffer_coordinate = std::clamp(distance_into_buffer_um / m_buffer_width_um, 0.0, 1.0);
+    // Proba : d^2 * (3 - 2d) with d in [0,1] to have a smooth transition from 0 to 1 (Pour avoir
+    // une transition douce de 0 à 1, C1 en gros )
     return buffer_coordinate * buffer_coordinate * (3.0 - 2.0 * buffer_coordinate);
 }
 
