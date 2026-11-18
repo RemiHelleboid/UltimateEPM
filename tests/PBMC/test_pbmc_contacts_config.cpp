@@ -106,6 +106,49 @@ quench_circuit:
     CHECK(config.collecting_contacts[1] == "cathode");
 }
 
+TEST_CASE("PBMC frozen field mode accepts a closed device without collecting contacts") {
+    const auto path = write_contact_config(R"(
+input:
+  device_mesh: pn.msh
+simulation:
+  frozen_field_mode: true
+contacts:
+  voltages_V:
+    anode: 0.0
+    cathode: 0.0
+  collecting:
+    anode: false
+    cathode: false
+  ramo_electrode: anode
+quench_circuit:
+  enabled: false
+)");
+
+    const auto config = uepm::PBMC::load_device_pbmc_config(path);
+    CHECK(config.collecting_contacts.empty());
+}
+
+TEST_CASE("PBMC non-frozen mode still requires a collecting contact") {
+    const auto path = write_contact_config(R"(
+input:
+  device_mesh: pn.msh
+contacts:
+  voltages_V:
+    anode: 0.0
+    cathode: 0.0
+  collecting:
+    anode: false
+    cathode: false
+  ramo_electrode: anode
+quench_circuit:
+  enabled: false
+)");
+
+    CHECK_THROWS_WITH_AS(uepm::PBMC::load_device_pbmc_config(path),
+                         "At least one contacts.collecting entry must be enabled.",
+                         std::invalid_argument);
+}
+
 TEST_CASE("PBMC config selects nonlinear steady-state Poisson explicitly") {
     const auto path = write_contact_config(R"(
 input:
@@ -165,6 +208,29 @@ quench_circuit:
     CHECK(config.device_options.m_boundary_reflection_model == uepm::mesh::boundary_reflection_model::specular);
     CHECK(config.self_consistent_options_2d.m_common.m_contact_injection_distribution ==
           uepm::PBMC::contact_injection_distribution::velocity_weighted_maxwellian);
+}
+
+TEST_CASE("PBMC config enables shared frozen zero-field mode") {
+    const auto path = write_contact_config(R"(
+input:
+  device_mesh: pn.msh
+simulation:
+  frozen_field_mode: true
+contacts:
+  voltages_V:
+    anode: 0.0
+    cathode: 0.0
+  collecting:
+    anode: true
+    cathode: true
+  ramo_electrode: anode
+quench_circuit:
+  enabled: false
+)");
+
+    const auto config = uepm::PBMC::load_device_pbmc_config(path);
+    CHECK(config.self_consistent_options_2d.m_common.m_frozen_field_mode);
+    CHECK(config.self_consistent_options_3d.m_common.m_frozen_field_mode);
 }
 
 TEST_CASE("PBMC config parses scheduled contact voltage events") {
@@ -253,10 +319,10 @@ contact_voltage_schedule:
         gate: 1.0
 )");
 
-    CHECK_THROWS_WITH_AS(
-        uepm::PBMC::load_device_pbmc_config(path),
-        "Scheduled contact-voltage events are incompatible with nonlinear_steady_state Poisson; use separate stationary bias points instead.",
-        std::invalid_argument);
+    CHECK_THROWS_WITH_AS(uepm::PBMC::load_device_pbmc_config(path),
+                         "Scheduled contact-voltage events are incompatible with nonlinear_steady_state Poisson; use "
+                         "separate stationary bias points instead.",
+                         std::invalid_argument);
 }
 
 TEST_CASE("PBMC config parses boundary reflection model") {

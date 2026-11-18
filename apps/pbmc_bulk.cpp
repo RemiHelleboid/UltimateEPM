@@ -172,6 +172,8 @@ int main(int argc, const char** argv) {
         TCLAP::SwitchArg arg_plot_with_python("P", "plot", "Call a Python script after the Monte Carlo run.", false);
 
         TCLAP::SwitchArg arg_export_history("E", "export", "Export particle histories to CSV files.", false);
+        TCLAP::SwitchArg arg_export_displacements(
+            "", "export-displacements", "Export one compact CSV with final particle displacements.", false);
 
         cmd.add(arg_material);
         cmd.add(arg_output_dir);
@@ -194,6 +196,7 @@ int main(int argc, const char** argv) {
         cmd.add(arg_gamma_samples);
         cmd.add(arg_plot_with_python);
         cmd.add(arg_export_history);
+        cmd.add(arg_export_displacements);
 
         cmd.parse(argc, argv);
 
@@ -343,6 +346,9 @@ int main(int argc, const char** argv) {
 
         if (arg_export_history.getValue()) {
             simulation.export_particles_history_to_csv(file_prefix);
+        }
+        if (arg_export_displacements.getValue()) {
+            simulation.export_final_displacements_to_csv(fmt::format("{}/final_displacements.csv", output_dir));
         }
 
         simulation.export_observables_to_csv(fmt::format("{}/observables.csv", output_dir));

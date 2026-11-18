@@ -104,19 +104,36 @@ void run_self_consistent_device_mmmc_simulation(const self_consistent_device_mmm
     fmt::print("  material: {}\n", config.material_symbol);
     fmt::print("  final time: {:.6e} s\n", device_options.m_pbmc.m_t_max);
     fmt::print("  time step: {:.6e} s\n", device_options.m_pbmc.m_time_step);
-    fmt::print("  Poisson frequency: {}\n", config.self_consistent_options_2d.m_common.m_poisson_frequency);
-    fmt::print("  PBMC bbox: x=[{:.6e},{:.6e}] y=[{:.6e},{:.6e}] z=[{:.6e},{:.6e}] um\n",
-               config.self_consistent_options_2d.m_policy.m_pbmc_region_um.get_x_min(),
-               config.self_consistent_options_2d.m_policy.m_pbmc_region_um.get_x_max(),
-               config.self_consistent_options_2d.m_policy.m_pbmc_region_um.get_y_min(),
-               config.self_consistent_options_2d.m_policy.m_pbmc_region_um.get_y_max(),
-               config.self_consistent_options_2d.m_policy.m_pbmc_region_um.get_z_min(),
-               config.self_consistent_options_2d.m_policy.m_pbmc_region_um.get_z_max());
-    fmt::print("  PBMC bbox buffer width: {:.6e} um\n",
-               config.self_consistent_options_2d.m_policy.m_buffer_width_um);
+    fmt::print(
+        "  electric field mode: {}\n",
+        config.self_consistent_options_2d.m_common.m_frozen_field_mode ? "frozen zero field" : "self-consistent");
+    if (!config.self_consistent_options_2d.m_common.m_frozen_field_mode) {
+        fmt::print("  Poisson frequency: {}\n", config.self_consistent_options_2d.m_common.m_poisson_frequency);
+    }
+    fmt::print("  {} bbox: x=[{:.6e},{:.6e}] y=[{:.6e},{:.6e}] z=[{:.6e},{:.6e}] um\n",
+               transport_method_name(config.self_consistent_options_2d.m_policy.m_inside_method),
+               config.self_consistent_options_2d.m_policy.m_transport_region_um.get_x_min(),
+               config.self_consistent_options_2d.m_policy.m_transport_region_um.get_x_max(),
+               config.self_consistent_options_2d.m_policy.m_transport_region_um.get_y_min(),
+               config.self_consistent_options_2d.m_policy.m_transport_region_um.get_y_max(),
+               config.self_consistent_options_2d.m_policy.m_transport_region_um.get_z_min(),
+               config.self_consistent_options_2d.m_policy.m_transport_region_um.get_z_max());
+    fmt::print("  bbox buffer width: {:.6e} um\n", config.self_consistent_options_2d.m_policy.m_buffer_width_um);
+    fmt::print("  crossing acceptance mode: {}\n",
+               crossing_acceptance_model_name(
+                   config.self_consistent_options_2d.m_policy.m_crossing_acceptance_model));
+    fmt::print("  PBMC->ADMC crossing acceptance: {:.6f}\n",
+               config.self_consistent_options_2d.m_policy.m_pbmc_to_admc_acceptance);
+    if (config.self_consistent_options_2d.m_policy.m_crossing_acceptance_model ==
+        crossing_acceptance_model::manual) {
+        fmt::print("  ADMC->PBMC crossing acceptance: {:.6f}\n",
+                   config.self_consistent_options_2d.m_policy.m_admc_to_pbmc_acceptance);
+    } else {
+        fmt::print("  ADMC->PBMC crossing acceptance: computed from local equilibrium flux balance\n");
+    }
 
     const auto&               common_options = config.self_consistent_options_2d.m_common;
-    const auto&               policy_box     = config.self_consistent_options_2d.m_policy.m_pbmc_region_um;
+    const auto&               policy_box     = config.self_consistent_options_2d.m_policy.m_transport_region_um;
     PBMC::simulation_manifest manifest;
     manifest.add("run", "simulation_type", "self_consistent_device_MMMC");
     manifest.add("run", "simulation_name", config.simulation_name);
@@ -144,17 +161,32 @@ void run_self_consistent_device_mmmc_simulation(const self_consistent_device_mmm
     manifest.add("simulation", "max_particles", device_options.m_pbmc.m_max_number_particle);
     manifest.add("simulation", "effective_depth_um", config.self_consistent_options_2d.m_effective_depth_um);
     manifest.add("simulation", "contact_current_window_s", device_options.m_pbmc.m_contact_current_window_s);
-    manifest.add("mmmc_policy", "type", "pbmc_bbox_um");
+    manifest.add("mmmc_policy", "type", "transport_bbox_um");
+    manifest.add("mmmc_policy",
+                 "box_method",
+                 transport_method_name(config.self_consistent_options_2d.m_policy.m_inside_method));
     manifest.add("mmmc_policy", "x_min_um", policy_box.get_x_min());
     manifest.add("mmmc_policy", "x_max_um", policy_box.get_x_max());
     manifest.add("mmmc_policy", "y_min_um", policy_box.get_y_min());
     manifest.add("mmmc_policy", "y_max_um", policy_box.get_y_max());
     manifest.add("mmmc_policy", "z_min_um", policy_box.get_z_min());
     manifest.add("mmmc_policy", "z_max_um", policy_box.get_z_max());
+    manifest.add("mmmc_policy", "bbox_buffer_width_um", config.self_consistent_options_2d.m_policy.m_buffer_width_um);
     manifest.add("mmmc_policy",
-                 "bbox_buffer_width_um",
-                 config.self_consistent_options_2d.m_policy.m_buffer_width_um);
+                 "crossing_acceptance_mode",
+                 crossing_acceptance_model_name(
+                     config.self_consistent_options_2d.m_policy.m_crossing_acceptance_model));
+    manifest.add("mmmc_policy",
+                 "crossing_acceptance_pbmc_to_admc",
+                 config.self_consistent_options_2d.m_policy.m_pbmc_to_admc_acceptance);
+    manifest.add("mmmc_policy",
+                 "crossing_acceptance_admc_to_pbmc",
+                 config.self_consistent_options_2d.m_policy.m_admc_to_pbmc_acceptance);
     manifest.add("self_consistent", "poisson_frequency", common_options.m_poisson_frequency);
+    manifest.add("self_consistent", "frozen_field_mode", common_options.m_frozen_field_mode);
+    manifest.add("self_consistent",
+                 "electric_field_source",
+                 common_options.m_frozen_field_mode ? "zero" : "self_consistent_poisson");
     manifest.add("self_consistent",
                  "poisson_mode",
                  common_options.m_nonlinear_steady_state_poisson ? "nonlinear_steady_state" : "linear_transient");
@@ -194,6 +226,10 @@ void run_self_consistent_device_mmmc_simulation(const self_consistent_device_mmm
     const std::string history_file = (std::filesystem::path(output_dir) / "device_history.csv").string();
     simulation.export_history_to_csv(history_file);
     fmt::print("Wrote {}\n", history_file);
+    const std::string interface_diagnostics_file =
+        (std::filesystem::path(output_dir) / "interface_diagnostics.csv").string();
+    simulation.export_interface_diagnostics_csv(interface_diagnostics_file);
+    fmt::print("Wrote {}\n", interface_diagnostics_file);
     if (device_options.m_pbmc.m_keep_particles_history) {
         simulation.export_all_mmmc_trajectories_as_csv(trajectory_dir);
         fmt::print("Wrote MMMC particle trajectories to {}\n", trajectory_dir);
@@ -225,6 +261,7 @@ void run_self_consistent_device_mmmc_simulation(const self_consistent_device_mmm
     manifest.add("results", "avalanche_detected", simulation.avalanche_detection().m_detected);
     manifest.add("results", "successful_quench_detected", simulation.successful_quench_detection().m_detected);
     manifest.add("outputs", "device_history_csv", history_file);
+    manifest.add("outputs", "interface_diagnostics_csv", interface_diagnostics_file);
     manifest.add("outputs", "final_particle_state_csv", final_particle_state_file);
     manifest.add("outputs", "trajectory_directory", trajectory_dir);
     manifest.add("outputs", "particle_trajectories_exported", device_options.m_pbmc.m_keep_particles_history);

@@ -36,6 +36,7 @@ YAML::Node make_default_config() {
     config["simulation"]["temperature_K"]          = 300.0;
     config["simulation"]["max_particles"]          = 1000000000;
     config["simulation"]["poisson_frequency"]      = 5;
+    config["simulation"]["frozen_field_mode"]      = false;
     config["simulation"]["stop_when_no_electrons"] = true;
 
     config["transport"]["max_energy_eV"]       = 1.0;
@@ -59,26 +60,26 @@ YAML::Node make_default_config() {
     config["contact_voltage_schedule"]["enabled"] = false;
     config["contact_voltage_schedule"]["events"]  = YAML::Node(YAML::NodeType::Sequence);
 
-    config["poisson_mixing"]["enabled"]               = false;
-    config["poisson_mixing"]["old_solution_fraction"] = 0.0;
-    config["poisson"]["mode"] = "linear_transient";
-    config["poisson"]["nonlinear"]["max_iterations"] = 30;
-    config["poisson"]["nonlinear"]["warmup_steps"] = 10;
+    config["poisson_mixing"]["enabled"]                           = false;
+    config["poisson_mixing"]["old_solution_fraction"]             = 0.0;
+    config["poisson"]["mode"]                                     = "linear_transient";
+    config["poisson"]["nonlinear"]["max_iterations"]              = 30;
+    config["poisson"]["nonlinear"]["warmup_steps"]                = 10;
     config["poisson"]["nonlinear"]["relative_residual_tolerance"] = 1.0e-8;
-    config["poisson"]["nonlinear"]["potential_tolerance_V"] = 1.0e-6;
-    config["poisson"]["nonlinear"]["maximum_update_V"] = 0.05;
-    config["poisson"]["nonlinear"]["minimum_damping"] = 1.0 / 1024.0;
-    config["poisson"]["nonlinear"]["armijo_coefficient"] = 1.0e-4;
+    config["poisson"]["nonlinear"]["potential_tolerance_V"]       = 1.0e-6;
+    config["poisson"]["nonlinear"]["maximum_update_V"]            = 0.05;
+    config["poisson"]["nonlinear"]["minimum_damping"]             = 1.0 / 1024.0;
+    config["poisson"]["nonlinear"]["armijo_coefficient"]          = 1.0e-4;
 
-    config["particles"]["initial_electrons"]        = 0;
-    config["particles"]["initial_holes"]            = 0;
-    config["particles"]["initial_position"]["x_um"] = 0.0;
-    config["particles"]["initial_position"]["y_um"] = 0.0;
-    config["particles"]["initial_position"]["z_um"] = 0.0;
-    config["particles"]["initialize_from_doping"]   = true;
-    config["particles"]["initial_weight"]           = 1.0;
-    config["particles"]["initial_state_file"]       = "";
-    config["particles"]["contact_injection_weight"] = 1.0;
+    config["particles"]["initial_electrons"]              = 0;
+    config["particles"]["initial_holes"]                  = 0;
+    config["particles"]["initial_position"]["x_um"]       = 0.0;
+    config["particles"]["initial_position"]["y_um"]       = 0.0;
+    config["particles"]["initial_position"]["z_um"]       = 0.0;
+    config["particles"]["initialize_from_doping"]         = true;
+    config["particles"]["initial_weight"]                 = 1.0;
+    config["particles"]["initial_state_file"]             = "";
+    config["particles"]["contact_injection_weight"]       = 1.0;
     config["particles"]["contact_injection_distribution"] = "velocity_weighted_maxwellian";
 
     config["geometry_2d"]["effective_depth_um"] = 1.0;
@@ -99,9 +100,9 @@ YAML::Node make_default_config() {
     config["current_probe"]["z_min_um"] = 0.0;
     config["current_probe"]["z_max_um"] = 0.0;
 
-    config["output"]["keep_particle_history"] = false;
-    config["output"]["export_time_steps"]     = true;
-    config["output"]["export_frequency"]      = 1000;
+    config["output"]["keep_particle_history"]    = false;
+    config["output"]["export_time_steps"]        = true;
+    config["output"]["export_frequency"]         = 1000;
     config["output"]["contact_current_window_s"] = 1.0e-13;
 
     config["quench_circuit"]["enabled"]                      = false;
@@ -116,13 +117,17 @@ YAML::Node make_default_config() {
     config["quench_detection"]["high_field_V_per_cm"] = 1.0e5;
     config["quench_detection"]["quiet_time_s"]        = 1.0e-11;
 
-    config["mmmc"]["pbmc_bbox_um"]["x_min"] = 0.0;
-    config["mmmc"]["pbmc_bbox_um"]["x_max"] = 1.0;
-    config["mmmc"]["pbmc_bbox_um"]["y_min"] = 0.0;
-    config["mmmc"]["pbmc_bbox_um"]["y_max"] = 1.0;
-    config["mmmc"]["pbmc_bbox_um"]["z_min"] = 0.0;
-    config["mmmc"]["pbmc_bbox_um"]["z_max"] = 0.0;
-    config["mmmc"]["bbox_buffer_width_um"]   = 0.0;
+    config["mmmc"]["box_method"]                          = "PBMC";
+    config["mmmc"]["transport_bbox_um"]["x_min"]          = 0.0;
+    config["mmmc"]["transport_bbox_um"]["x_max"]          = 1.0;
+    config["mmmc"]["transport_bbox_um"]["y_min"]          = 0.0;
+    config["mmmc"]["transport_bbox_um"]["y_max"]          = 1.0;
+    config["mmmc"]["transport_bbox_um"]["z_min"]          = 0.0;
+    config["mmmc"]["transport_bbox_um"]["z_max"]          = 0.0;
+    config["mmmc"]["bbox_buffer_width_um"]                = 0.0;
+    config["mmmc"]["crossing_acceptance"]["mode"]         = "manual";
+    config["mmmc"]["crossing_acceptance"]["pbmc_to_admc"] = 1.0;
+    config["mmmc"]["crossing_acceptance"]["admc_to_pbmc"] = 1.0;
 
     return config;
 }
@@ -147,6 +152,20 @@ void merge_config(YAML::Node target, const YAML::Node& source, const std::string
             if (!entry.second.IsSequence()) {
                 throw std::invalid_argument(
                     "Configuration value 'contact_voltage_schedule.events' must be a sequence.");
+            }
+            target[key] = entry.second;
+            continue;
+        }
+        if (full_path == "mmmc.pbmc_bbox_um") {
+            if (!entry.second.IsMap()) {
+                throw std::invalid_argument("Configuration section 'mmmc.pbmc_bbox_um' must be a mapping.");
+            }
+            target[key] = entry.second;
+            continue;
+        }
+        if (full_path == "mmmc.frozen_field_mode") {
+            if (!entry.second.IsScalar()) {
+                throw std::invalid_argument("Configuration value 'mmmc.frozen_field_mode' must be a scalar.");
             }
             target[key] = entry.second;
             continue;
@@ -202,6 +221,27 @@ void apply_override(YAML::Node config, const std::string& override_text) {
             throw std::invalid_argument(fmt::format("Override value for '{}' must be a scalar.", path));
         }
         config["contacts"]["collecting"][contact_name] = value;
+        return;
+    }
+    constexpr std::string_view legacy_pbmc_bbox_prefix = "mmmc.pbmc_bbox_um.";
+    if (path.starts_with(legacy_pbmc_bbox_prefix)) {
+        const std::string coordinate = path.substr(legacy_pbmc_bbox_prefix.size());
+        if (coordinate.empty()) {
+            throw std::invalid_argument("Legacy PBMC bbox override must include a coordinate name.");
+        }
+        YAML::Node value = YAML::Load(value_text);
+        if (!value.IsScalar()) {
+            throw std::invalid_argument(fmt::format("Override value for '{}' must be a scalar.", path));
+        }
+        config["mmmc"]["pbmc_bbox_um"][coordinate] = value;
+        return;
+    }
+    if (path == "mmmc.frozen_field_mode") {
+        YAML::Node value = YAML::Load(value_text);
+        if (!value.IsScalar()) {
+            throw std::invalid_argument("Override value for 'mmmc.frozen_field_mode' must be a scalar.");
+        }
+        config["mmmc"]["frozen_field_mode"] = value;
         return;
     }
     YAML::Node  node  = config;
@@ -363,7 +403,8 @@ self_consistent_device_pbmc_run_config load_device_pbmc_config(const std::filesy
             result.collecting_contacts.push_back(entry.first.as<std::string>());
         }
     }
-    if (result.collecting_contacts.empty()) {
+    const bool frozen_field_mode = value_at<bool>(config, "simulation", "frozen_field_mode");
+    if (result.collecting_contacts.empty() && !frozen_field_mode) {
         throw std::invalid_argument("At least one contacts.collecting entry must be enabled.");
     }
 
@@ -419,7 +460,8 @@ self_consistent_device_pbmc_run_config load_device_pbmc_config(const std::filesy
     result.number_holes_start     = value_at<std::size_t>(config, "particles", "initial_holes");
 
     options_self_consistent_device_pbmc_common common;
-    common.m_poisson_frequency = value_at<std::size_t>(config, "simulation", "poisson_frequency");
+    common.m_poisson_frequency     = value_at<std::size_t>(config, "simulation", "poisson_frequency");
+    common.m_frozen_field_mode     = frozen_field_mode;
     const std::string poisson_mode = value_at<std::string>(config, "poisson", "mode");
     if (poisson_mode == "linear_transient") {
         common.m_nonlinear_steady_state_poisson = false;
@@ -431,18 +473,13 @@ self_consistent_device_pbmc_run_config load_device_pbmc_config(const std::filesy
     auto& nonlinear = common.m_nonlinear_poisson_options;
     common.m_nonlinear_poisson_warmup_steps =
         nested_value_at<std::size_t>(config, "poisson", "nonlinear", "warmup_steps");
-    nonlinear.max_iterations =
-        nested_value_at<std::size_t>(config, "poisson", "nonlinear", "max_iterations");
+    nonlinear.max_iterations = nested_value_at<std::size_t>(config, "poisson", "nonlinear", "max_iterations");
     nonlinear.relative_residual_tolerance =
         nested_value_at<double>(config, "poisson", "nonlinear", "relative_residual_tolerance");
-    nonlinear.potential_tolerance_V =
-        nested_value_at<double>(config, "poisson", "nonlinear", "potential_tolerance_V");
-    nonlinear.maximum_update_V =
-        nested_value_at<double>(config, "poisson", "nonlinear", "maximum_update_V");
-    nonlinear.minimum_damping =
-        nested_value_at<double>(config, "poisson", "nonlinear", "minimum_damping");
-    nonlinear.armijo_coefficient =
-        nested_value_at<double>(config, "poisson", "nonlinear", "armijo_coefficient");
+    nonlinear.potential_tolerance_V = nested_value_at<double>(config, "poisson", "nonlinear", "potential_tolerance_V");
+    nonlinear.maximum_update_V      = nested_value_at<double>(config, "poisson", "nonlinear", "maximum_update_V");
+    nonlinear.minimum_damping       = nested_value_at<double>(config, "poisson", "nonlinear", "minimum_damping");
+    nonlinear.armijo_coefficient    = nested_value_at<double>(config, "poisson", "nonlinear", "armijo_coefficient");
     if (explicit_contact_voltages) {
         for (const auto& entry : explicit_contact_voltages) {
             common.m_contact_voltages_V.emplace(entry.first.as<std::string>(), entry.second.as<double>());
@@ -469,9 +506,9 @@ self_consistent_device_pbmc_run_config load_device_pbmc_config(const std::filesy
     common.m_initial_particle_state_file =
         resolve_input_path(config_file, value_at<std::string>(config, "particles", "initial_state_file"));
     common.m_contact_injection_particle_weight = value_at<double>(config, "particles", "contact_injection_weight");
-    common.m_contact_injection_distribution = parse_contact_injection_distribution(
+    common.m_contact_injection_distribution    = parse_contact_injection_distribution(
         value_at<std::string>(config, "particles", "contact_injection_distribution"));
-    common.m_passive_quench_circuit.m_enabled  = value_at<bool>(config, "quench_circuit", "enabled");
+    common.m_passive_quench_circuit.m_enabled        = value_at<bool>(config, "quench_circuit", "enabled");
     common.m_passive_quench_circuit.m_resistance_ohm = value_at<double>(config, "quench_circuit", "resistance_ohm");
     common.m_passive_quench_circuit.m_capacitance_F  = value_at<double>(config, "quench_circuit", "capacitance_F");
     common.m_quench_biased_contact               = value_at<std::string>(config, "quench_circuit", "biased_contact");
@@ -500,10 +537,8 @@ self_consistent_device_pbmc_run_config load_device_pbmc_config(const std::filesy
 
     device.validate();
     common.validate();
-    const double poisson_batch_duration_s =
-        device.m_time_step * static_cast<double>(common.m_poisson_frequency);
-    if (device.m_contact_current_window_s > 0.0 &&
-        device.m_contact_current_window_s < poisson_batch_duration_s) {
+    const double poisson_batch_duration_s = device.m_time_step * static_cast<double>(common.m_poisson_frequency);
+    if (device.m_contact_current_window_s > 0.0 && device.m_contact_current_window_s < poisson_batch_duration_s) {
         throw std::invalid_argument(
             "output.contact_current_window_s must be zero or span at least one complete Poisson batch.");
     }

@@ -56,13 +56,15 @@ Each source library has a dedicated chapter. A chapter should explain:
 = Current Scope
 
 The present revision focuses on the analytical Monte Carlo (PBMC)
-carrier-transport model and its device-simulation configuration. Device
-electrostatics, circuit coupling, avalanche detection, and quench detection
-are covered at the configuration and interaction level; complete numerical
-derivations and the other UltimateEPM libraries will be documented in later
-revisions.
+carrier-transport model, its device-simulation configuration, and hybrid
+ADMC--PBMC coupling through MMMC. Device electrostatics, circuit coupling,
+avalanche detection, quench detection, model-transfer semantics, and interface
+diagnostics are covered at the configuration and interaction level; complete
+numerical derivations and the other UltimateEPM libraries will be documented
+in later revisions.
 
-#include "libraries/PBMC.typ"
+#include "libraries/amc.typ"
+#include "libraries/mmmc.typ"
 
 = Documentation Conventions
 

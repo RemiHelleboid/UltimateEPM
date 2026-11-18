@@ -31,6 +31,7 @@ YAML::Node make_default_config() {
     config["simulation"]["temperature_K"]                    = 300.0;
     config["simulation"]["max_particles"]                    = 100000000;
     config["simulation"]["poisson_frequency"]                = 10;
+    config["simulation"]["frozen_field_mode"]                = false;
     config["simulation"]["stop_when_no_electrons"]           = false;
     config["transport"]["impact_ionization"]                 = false;
     config["transport"]["particle_creation"]                 = false;
@@ -324,7 +325,8 @@ self_consistent_device_admc_run_config load_device_admc_config(const std::filesy
             result.collecting_contacts.push_back(entry.first.as<std::string>());
         }
     }
-    if (result.collecting_contacts.empty()) {
+    const bool frozen_field_mode = value_at<bool>(config, "simulation", "frozen_field_mode");
+    if (result.collecting_contacts.empty() && !frozen_field_mode) {
         throw std::invalid_argument("At least one contacts.collecting entry must be enabled.");
     }
 
@@ -370,6 +372,7 @@ self_consistent_device_admc_run_config load_device_admc_config(const std::filesy
                       nested_value_at<double>(config, "particles", "initial_position", "z_um")};
 
     auto& common                                  = result.self_consistent_options_2d.m_common;
+    common.m_frozen_field_mode                    = frozen_field_mode;
     common.m_poisson_frequency                    = value_at<std::size_t>(config, "simulation", "poisson_frequency");
     common.m_ramo_electrode                       = value_at<std::string>(config, "contacts", "ramo_electrode");
     common.m_enable_built_in_potential            = value_at<bool>(config, "contacts", "apply_built_in_potential");

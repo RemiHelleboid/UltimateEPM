@@ -123,6 +123,7 @@ class bulk_pbmc_simulation {
     std::size_t count_scattering_events(scattering_event event) const;
     double      average_drift_velocity_along_field_m_per_s() const;
     void        export_particles_history_to_csv(const std::string& prefix_name) const;
+    void        export_final_displacements_to_csv(const std::string& filename) const;
     void        accumulate_observables(double dt);
     void        accumulate_particle_observables(const pbmc_particle& p, double dt);
     void        export_observables_to_csv(const std::string& filename) const;

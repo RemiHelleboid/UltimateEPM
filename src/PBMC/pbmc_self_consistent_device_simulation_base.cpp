@@ -38,6 +38,12 @@ void options_self_consistent_device_pbmc_common::validate() const {
             "Scheduled contact-voltage events are incompatible with nonlinear_steady_state Poisson; "
             "use separate stationary bias points instead.");
     }
+    if (m_frozen_field_mode && !m_contact_voltage_schedule.empty()) {
+        throw std::invalid_argument("Frozen field mode is incompatible with scheduled contact voltages.");
+    }
+    if (m_frozen_field_mode && m_passive_quench_circuit.m_enabled) {
+        throw std::invalid_argument("Frozen field mode is incompatible with the passive quench circuit.");
+    }
     if (m_contact_voltages_V.empty()) {
         throw std::invalid_argument("At least one contact voltage must be configured.");
     }

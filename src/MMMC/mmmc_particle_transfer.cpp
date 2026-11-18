@@ -32,43 +32,6 @@ mesh::vector3 to_microns(const ADMC::vector3& position_m) {
             position_m.z() * units::meter_to_micron};
 }
 
-void bias_pbmc_velocity_to_admc_drift(PBMC::pbmc_particle&         particle,
-                                      const ADMC::vector3&         drift_velocity_m_per_s,
-                                      PBMC::pbmc_transport_kernel& transport) {
-    if (!std::isfinite(drift_velocity_m_per_s.x()) || !std::isfinite(drift_velocity_m_per_s.y()) ||
-        !std::isfinite(drift_velocity_m_per_s.z())) {
-        throw std::invalid_argument("ADMC drift velocity must be finite for MMMC transfer.");
-    }
-
-    const double drift_speed_m_per_s = drift_velocity_m_per_s.norm();
-    if (!std::isfinite(drift_speed_m_per_s)) {
-        throw std::invalid_argument("ADMC drift speed must be finite for MMMC transfer.");
-    }
-    if (drift_speed_m_per_s == 0.0) {
-        return;
-    }
-
-    // ADMC drift velocity is an ensemble mean, whereas PBMC velocity is a
-    // microscopic sample. Keep the thermally initialized PBMC state with
-    // probability 1-p and align it with the drift with probability p. Since
-    // the unbiased thermal sample has zero mean, p = |v_drift|/|v_aligned|
-    // reproduces v_drift in expectation whenever the sampled microscopic
-    // speed can represent it. Very low-energy samples saturate at p = 1.
-    const PBMC::particle_state unbiased_state = particle.state();
-    transport.set_particle_velocity_direction_preserving_energy(particle, drift_velocity_m_per_s);
-
-    const double aligned_speed_m_per_s = particle.state().velocity.norm();
-    if (!std::isfinite(aligned_speed_m_per_s) || aligned_speed_m_per_s <= 0.0) {
-        particle.state() = unbiased_state;
-        return;
-    }
-
-    const double alignment_probability = std::min(1.0, drift_speed_m_per_s / aligned_speed_m_per_s);
-    if (transport.uniform01() >= alignment_probability) {
-        particle.state() = unbiased_state;
-    }
-}
-
 }  // namespace
 
 ADMC::carrier_type to_admc_carrier_type(PBMC::particle_type type) {
@@ -116,7 +79,8 @@ ADMC::device_admc_particle convert_pbmc_to_admc(const PBMC::pbmc_particle& parti
 
 PBMC::pbmc_particle convert_admc_to_pbmc(const ADMC::device_admc_particle& particle,
                                          std::size_t                       new_index,
-                                         PBMC::pbmc_transport_kernel&      transport) {
+                                         PBMC::pbmc_transport_kernel&      transport,
+                                         const mesh::vector3&              pbmc_inward_normal) {
     const auto& admc_state = particle.particle.state();
 
     PBMC::particle_state pbmc_state{};
@@ -130,11 +94,14 @@ PBMC::pbmc_particle convert_admc_to_pbmc(const ADMC::device_admc_particle& parti
     pbmc_state.lattice_temperature_K       = admc_state.lattice_temperature_K;
     pbmc_state.m_containing_element        = particle.containing_element;
     pbmc_state.m_crossed_contact           = particle.crossed_contact;
-    pbmc_state.valley_index                = 0;
+    if (transport.valleys().empty()) {
+        throw std::invalid_argument("cannot convert ADMC to PBMC with an uninitialized transport kernel.");
+    }
+    pbmc_state.valley_index = new_index % transport.valleys().size();
 
     PBMC::pbmc_particle result(new_index, to_pbmc_particle_type(particle.particle.type()), pbmc_state, particle.weight);
-    transport.initialize_particle_state(result, admc_state.lattice_temperature_K);
-    bias_pbmc_velocity_to_admc_drift(result, admc_state.drift_velocity_m_per_s, transport);
+    transport.initialize_particle_state_from_parabolic_contact_flux(
+        result, admc_state.lattice_temperature_K, pbmc_inward_normal);
     return result;
 }
 

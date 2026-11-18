@@ -210,6 +210,11 @@ void write_manifest(const std::filesystem::path&                     filename,
     stream << "effective_depth_um = " << config.self_consistent_options_2d.m_effective_depth_um << "\n";
     stream << "poisson_frequency = " << config.self_consistent_options_2d.m_common.m_poisson_frequency << "\n";
     stream << "\n[self_consistent]\n";
+    stream << "frozen_field_mode = "
+           << (config.self_consistent_options_2d.m_common.m_frozen_field_mode ? "true" : "false") << "\n";
+    stream << "electric_field_source = "
+           << (config.self_consistent_options_2d.m_common.m_frozen_field_mode ? "zero" : "self_consistent_poisson")
+           << "\n";
     stream << "ramo_electrode = " << config.self_consistent_options_2d.m_common.m_ramo_electrode << "\n";
     stream << "built_in_potential_enabled = "
            << (config.self_consistent_options_2d.m_common.m_enable_built_in_potential ? "true" : "false") << "\n";
@@ -325,7 +330,12 @@ void run_self_consistent_device_admc_simulation(const self_consistent_device_adm
     fmt::print("  material: {}\n", config.material_symbol);
     fmt::print("  final time: {:.6e} s\n", device_options.m_final_time_s);
     fmt::print("  time step: {:.6e} s\n", device_options.m_time_step_s);
-    fmt::print("  Poisson frequency: {}\n", config.self_consistent_options_2d.m_common.m_poisson_frequency);
+    fmt::print(
+        "  electric field mode: {}\n",
+        config.self_consistent_options_2d.m_common.m_frozen_field_mode ? "frozen zero field" : "self-consistent");
+    if (!config.self_consistent_options_2d.m_common.m_frozen_field_mode) {
+        fmt::print("  Poisson frequency: {}\n", config.self_consistent_options_2d.m_common.m_poisson_frequency);
+    }
     fmt::print("  contact voltages:\n");
     for (const auto& [contact_name, voltage_V] : config.self_consistent_options_2d.m_common.m_contact_voltages_V) {
         fmt::print("    {}: {:.6e} V\n", contact_name, voltage_V);

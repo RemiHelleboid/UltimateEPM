@@ -200,6 +200,7 @@ class device_pbmc_simulation {
     void write_particle_vtp_time_collection(const std::string &pvd_filename) const;
     void export_current_mesh_as_vtk(const std::string &directory) const;
     void publish_mesh_particle_local_average_energy() const;
+    void publish_mesh_particle_local_average_speed() const;
     void publish_mesh_particle_local_current_density() const;
     void write_mesh_vtk_time_collection(const std::string &pvd_filename) const;
     void export_current_snapshot() const;

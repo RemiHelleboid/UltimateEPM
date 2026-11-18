@@ -43,6 +43,7 @@ class bulk_admc_simulation {
     void initialize();
     void run();
     void export_particles_history_to_csv(const std::string& prefix_name) const;
+    void export_final_displacements_to_csv(const std::string& filename) const;
 
     const bulk_admc_simulation_config&       config() const noexcept { return m_config; }
     const std::vector<admc_particle>&        particles() const noexcept { return m_particles; }

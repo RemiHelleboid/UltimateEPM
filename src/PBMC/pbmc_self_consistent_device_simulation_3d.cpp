@@ -53,8 +53,8 @@ void self_consistent_device_pbmc_simulation_3d::initialize_contact_elements() {
 
     const auto contacts = m_device.get_list_contacts();
     for (std::size_t contact_index = 0; contact_index < contacts.size(); ++contact_index) {
-        const auto& device_contact = contacts[contact_index];
-        const std::string contact_name = device_contact.get_contact_name();
+        const auto&       device_contact = contacts[contact_index];
+        const std::string contact_name   = device_contact.get_contact_name();
         if (!contact_voltages_V().contains(contact_name)) {
             throw std::runtime_error("Particle-collection contact '" + contact_name +
                                      "' has no configured Poisson voltage.");
@@ -65,7 +65,7 @@ void self_consistent_device_pbmc_simulation_3d::initialize_contact_elements() {
         if (contact_region == nullptr) {
             throw std::runtime_error("Cannot find contact region '" + contact_name + "'.");
         }
-        const auto& contact_vertex_indices = contact_region->get_unique_vertices();
+        const auto&                                 contact_vertex_indices = contact_region->get_unique_vertices();
         std::vector<std::shared_ptr<mesh::element>> contact_elements;
         contact_elements.reserve(element_indices.size());
 
@@ -79,7 +79,7 @@ void self_consistent_device_pbmc_simulation_3d::initialize_contact_elements() {
             }
 
             std::vector<mesh::vector3> contact_face_vertices;
-            mesh::vector3 contact_face_center{};
+            mesh::vector3              contact_face_center{};
             for (const auto* vertex : element->get_vertices()) {
                 if (contact_vertex_indices.contains(static_cast<unsigned int>(vertex->get_index()))) {
                     contact_face_vertices.push_back(*vertex);
@@ -91,7 +91,7 @@ void self_consistent_device_pbmc_simulation_3d::initialize_contact_elements() {
             }
             contact_face_center *= 1.0 / 3.0;
             auto inward_direction = cross_product(contact_face_vertices[1] - contact_face_vertices[0],
-                                                   contact_face_vertices[2] - contact_face_vertices[0]);
+                                                  contact_face_vertices[2] - contact_face_vertices[0]);
             if (inward_direction.dot(element->get_barycenter() - contact_face_center) < 0.0) {
                 inward_direction *= -1.0;
             }
@@ -203,6 +203,12 @@ void self_consistent_device_pbmc_simulation_3d::place_initial_charges_according_
 
     add_particles_at_positions(hole_positions, particle_type::hole, particle_weight);
 
+    if (common_options().m_frozen_field_mode) {
+        reset_element_charges();
+        fmt::print("Initial particles placed according to doping.\n");
+        return;
+    }
+
     reset_element_charges();
     add_particle_charges_to_elements();
     recompute_vertex_space_charge_from_element_charges(1);
@@ -265,13 +271,13 @@ void self_consistent_device_pbmc_simulation_3d::add_charges_at_contacts(std::siz
     hole_positions.reserve(number_holes_to_place);
 
     std::uniform_real_distribution<double> uniform01(0.0, 1.0);
-    const auto contacts = m_device.get_list_contacts();
-    const auto draw_contact_surface_position = [&](std::size_t element_index) {
-        const auto& face_vertices = m_list_element_contact_face_vertices[element_index];
-        const double sqrt_u       = std::sqrt(uniform01(m_contact_rng));
-        const double v            = uniform01(m_contact_rng);
-        const auto surface_position = (1.0 - sqrt_u) * face_vertices[0] +
-                                      sqrt_u * (1.0 - v) * face_vertices[1] + sqrt_u * v * face_vertices[2];
+    const auto                             contacts                      = m_device.get_list_contacts();
+    const auto                             draw_contact_surface_position = [&](std::size_t element_index) {
+        const auto&  face_vertices = m_list_element_contact_face_vertices[element_index];
+        const double sqrt_u        = std::sqrt(uniform01(m_contact_rng));
+        const double v             = uniform01(m_contact_rng);
+        const auto   surface_position =
+            (1.0 - sqrt_u) * face_vertices[0] + sqrt_u * (1.0 - v) * face_vertices[1] + sqrt_u * v * face_vertices[2];
         const auto barycenter = m_list_element_contact_ptr[element_index]->get_barycenter();
         const auto owner_index = m_list_element_contact_owner_index[element_index];
 
@@ -322,17 +328,16 @@ void self_consistent_device_pbmc_simulation_3d::add_charges_at_contacts(std::siz
         hole_charge_to_add[i] -= particle_weight;
     }
 
-    add_particles_at_positions_with_directions(
-        electron_positions,
-        electron_directions,
-        particle_type::electron,
-        particle_weight,
-        common_options().m_contact_injection_distribution);
+    add_particles_at_positions_with_directions(electron_positions,
+                                               electron_directions,
+                                               particle_type::electron,
+                                               particle_weight,
+                                               common_options().m_contact_injection_distribution);
     add_particles_at_positions_with_directions(hole_positions,
-                                                hole_directions,
-                                                particle_type::hole,
-                                                particle_weight,
-                                                common_options().m_contact_injection_distribution);
+                                               hole_directions,
+                                               particle_type::hole,
+                                               particle_weight,
+                                               common_options().m_contact_injection_distribution);
 }
 
 void self_consistent_device_pbmc_simulation_3d::add_missing_contact_charge_to_poisson_reservoir(
@@ -405,6 +410,13 @@ void self_consistent_device_pbmc_simulation_3d::initialize_poisson_solver() {
     }
     fmt::print("Unitary potential computed. Max value: {:.6e}\n", unitary_potential_max);
 
+    if (common_options().m_frozen_field_mode) {
+        m_poisson_solver.set_solution(
+            fem::EigenVector::Zero(static_cast<Eigen::Index>(m_device.get_p_mesh()->get_nb_vertices())));
+        m_poisson_solver.add_solution_to_mesh_functions("PoissonSolution", true);
+        return;
+    }
+
     m_poisson_solver.compute_stiffness_matrix();
     m_poisson_solver.compute_second_member(0.0);
     for (const auto& [contact_name, unused_voltage] : contact_voltages_V()) {
@@ -463,6 +475,13 @@ self_consistent_device_pbmc_simulation_3d::self_consistent_device_pbmc_simulatio
 void self_consistent_device_pbmc_simulation_3d::initialize_particles_for_self_consistent_run() {
     if (!common_options().m_initial_particle_state_file.empty()) {
         load_particles_from_state_csv(common_options().m_initial_particle_state_file);
+        if (common_options().m_frozen_field_mode) {
+            for (auto& particle : m_list_particles) {
+                particle->state().electric_field = {};
+            }
+            reset_element_charges();
+            return;
+        }
         reset_element_charges();
         add_particle_charges_to_elements();
         recompute_vertex_space_charge_from_element_charges(1);
@@ -473,6 +492,12 @@ void self_consistent_device_pbmc_simulation_3d::initialize_particles_for_self_co
 
     if (common_options().m_initialize_particles_from_doping) {
         place_initial_charges_according_to_doping(common_options().m_initial_particle_weight);
+    }
+    if (common_options().m_frozen_field_mode) {
+        for (auto& particle : m_list_particles) {
+            particle->state().electric_field = {};
+        }
+        reset_element_charges();
     }
 }
 
@@ -504,6 +529,9 @@ void self_consistent_device_pbmc_simulation_3d::recompute_vertex_space_charge_fr
 }
 
 void self_consistent_device_pbmc_simulation_3d::update_self_consistent_potential() {
+    if (common_options().m_frozen_field_mode) {
+        return;
+    }
     m_poisson_solver.update_second_member();
     for (const auto& [contact_name, unused_voltage] : contact_voltages_V()) {
         static_cast<void>(unused_voltage);
@@ -533,7 +561,11 @@ void self_consistent_device_pbmc_simulation_3d::run_self_consistent_transport_si
 
     fmt::print("START 3D SELF-CONSISTENT PBMC SIMULATION\n");
     fmt::print("Total iterations: {}\n", total_iterations);
-    fmt::print("Poisson frequency: {}\n", poisson_frequency());
+    fmt::print("Electric field mode: {}\n",
+               common_options().m_frozen_field_mode ? "frozen zero field" : "self-consistent");
+    if (!common_options().m_frozen_field_mode) {
+        fmt::print("Poisson frequency: {}\n", poisson_frequency());
+    }
 
     std::string  history_filename = initialize_simulation_history_file();
     std::fstream stream(history_filename, std::ios::app);
@@ -564,16 +596,28 @@ void self_consistent_device_pbmc_simulation_3d::run_self_consistent_transport_si
 
         const std::size_t impact_events_before_step = m_simulation_history.m_impact_ionization_positions.size();
         transport_particles_one_time_step();
-        add_particle_charges_to_elements();
-        ++poisson_sample_count;
+        if (!common_options().m_frozen_field_mode) {
+            add_particle_charges_to_elements();
+            ++poisson_sample_count;
+        }
 
         const auto currents = compute_ramo_currents(true, true);
-        accumulator_ramo_current_electron += currents.electron;
-        accumulator_ramo_current_hole += currents.hole;
-        accumulator_probe_ramo_current_electron += currents.probe_electron;
-        accumulator_probe_ramo_current_hole += currents.probe_hole;
+        if (common_options().m_frozen_field_mode) {
+            ramo_current_electron = currents.electron;
+            ramo_current_hole     = currents.hole;
+            ramo_current          = currents.electron + currents.hole - common_options().m_background_ramo_current_A;
+            probe_ramo_current_electron = currents.probe_electron;
+            probe_ramo_current_hole     = currents.probe_hole;
+            probe_ramo_current          = currents.probe_electron + currents.probe_hole;
+        } else {
+            accumulator_ramo_current_electron += currents.electron;
+            accumulator_ramo_current_hole += currents.hole;
+            accumulator_probe_ramo_current_electron += currents.probe_electron;
+            accumulator_probe_ramo_current_hole += currents.probe_hole;
+        }
 
-        const bool should_update_poisson = poisson_sample_count == poisson_frequency();
+        const bool should_update_poisson =
+            !common_options().m_frozen_field_mode && poisson_sample_count == poisson_frequency();
 
         if (should_update_poisson) {
             const double poisson_sample_time_s = m_state.m_time_s + m_simulation_options.m_time_step;

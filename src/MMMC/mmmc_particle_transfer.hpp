@@ -28,6 +28,7 @@ namespace uepm::MMMC {
 
 [[nodiscard]] PBMC::pbmc_particle convert_admc_to_pbmc(const ADMC::device_admc_particle& particle,
                                                        std::size_t                       new_index,
-                                                       PBMC::pbmc_transport_kernel&      transport);
+                                                       PBMC::pbmc_transport_kernel&      transport,
+                                                       const mesh::vector3&              pbmc_inward_normal);
 
 }  // namespace uepm::MMMC

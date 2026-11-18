@@ -110,6 +110,9 @@ void options_self_consistent_device_ADMC_common::validate() const {
     if (m_ramo_electrode.empty() || !m_contact_voltages_V.contains(m_ramo_electrode)) {
         throw std::invalid_argument("ADMC Ramo electrode must name a configured contact.");
     }
+    if (m_frozen_field_mode && !m_contact_voltage_schedule.empty()) {
+        throw std::invalid_argument("ADMC frozen field mode is incompatible with scheduled contact voltages.");
+    }
     double previous_event_time_s = -std::numeric_limits<double>::infinity();
     for (const auto& event : m_contact_voltage_schedule) {
         if (!std::isfinite(event.m_time_s) || event.m_time_s < 0.0) {
@@ -256,8 +259,8 @@ void self_consistent_device_admc_simulation_2d::initialize_contact_elements() {
 
     const auto contacts = m_device.get_list_contacts();
     for (std::size_t contact_index = 0; contact_index < contacts.size(); ++contact_index) {
-        const auto& device_contact = contacts[contact_index];
-        const std::string contact_name = device_contact.get_contact_name();
+        const auto&       device_contact = contacts[contact_index];
+        const std::string contact_name   = device_contact.get_contact_name();
         if (!m_self_consistent_options.m_common.m_contact_voltages_V.contains(contact_name)) {
             throw std::runtime_error("ADMC collecting contact '" + contact_name +
                                      "' has no configured Poisson voltage.");
@@ -325,6 +328,13 @@ void self_consistent_device_admc_simulation_2d::initialize_poisson_solver() {
     m_poisson_solver.compute_stiffness_matrix();
     compute_unitary_potential();
 
+    if (m_self_consistent_options.m_common.m_frozen_field_mode) {
+        m_poisson_solver.set_solution(
+            fem::EigenVector::Zero(static_cast<Eigen::Index>(m_device.get_p_mesh()->get_nb_vertices())));
+        m_poisson_solver.add_solution_to_mesh_functions("PoissonSolution", true);
+        return;
+    }
+
     m_poisson_solver.compute_stiffness_matrix();
     m_poisson_solver.compute_second_member(0.0);
     for (const auto& [contact_name, unused_voltage] : m_self_consistent_options.m_common.m_contact_voltages_V) {
@@ -335,6 +345,9 @@ void self_consistent_device_admc_simulation_2d::initialize_poisson_solver() {
 }
 
 void self_consistent_device_admc_simulation_2d::update_self_consistent_potential(bool publish_mesh_functions) {
+    if (m_self_consistent_options.m_common.m_frozen_field_mode) {
+        return;
+    }
     m_poisson_solver.update_second_member();
     for (const auto& [contact_name, unused_voltage] : m_self_consistent_options.m_common.m_contact_voltages_V) {
         static_cast<void>(unused_voltage);
@@ -365,6 +378,13 @@ void self_consistent_device_admc_simulation_2d::update_self_consistent_potential
 void self_consistent_device_admc_simulation_2d::initialize_particles_for_self_consistent_run() {
     if (m_self_consistent_options.m_common.m_initialize_particles_from_doping) {
         place_initial_charges_according_to_doping(m_self_consistent_options.m_common.m_initial_particle_weight);
+    }
+    if (m_self_consistent_options.m_common.m_frozen_field_mode) {
+        for (auto& particle : m_particles) {
+            particle.particle.state().electric_field_V_per_m = {};
+        }
+        reset_element_charges();
+        return;
     }
     reset_element_charges();
     add_particle_charges_to_elements();
@@ -519,49 +539,48 @@ void self_consistent_device_admc_simulation_2d::add_charges_at_contacts(std::siz
         }
     }
 
-    std::vector<mesh::vector3> electron_positions;
-    std::vector<mesh::vector3> hole_positions;
+    std::vector<mesh::vector3>             electron_positions;
+    std::vector<mesh::vector3>             hole_positions;
     std::uniform_real_distribution<double> uniform01(0.0, 1.0);
 
     const auto remaining_capacity = [&]() {
         const std::size_t reserved = m_particles.size() + electron_positions.size() + hole_positions.size();
         return reserved < m_options.m_max_number_particles ? m_options.m_max_number_particles - reserved
-                                                            : std::size_t{0};
+                                                           : std::size_t{0};
     };
 
-    const auto allocate_positions_by_local_deficit = [&](const std::vector<double>& local_deficits,
-                                                          std::vector<mesh::vector3>& positions,
-                                                          carrier_type type) {
-        for (std::size_t i = 0; i < local_deficits.size(); ++i) {
-            const double exact_particle_count = local_deficits[i] / particle_weight;
-            if (!(exact_particle_count > 0.0) || !std::isfinite(exact_particle_count)) {
-                continue;
-            }
+    const auto allocate_positions_by_local_deficit =
+        [&](const std::vector<double>& local_deficits, std::vector<mesh::vector3>& positions, carrier_type type) {
+            for (std::size_t i = 0; i < local_deficits.size(); ++i) {
+                const double exact_particle_count = local_deficits[i] / particle_weight;
+                if (!(exact_particle_count > 0.0) || !std::isfinite(exact_particle_count)) {
+                    continue;
+                }
 
-            const double      integral_count_as_double = std::floor(exact_particle_count);
-            const std::size_t capacity                 = remaining_capacity();
-            const std::size_t integral_count = integral_count_as_double >= static_cast<double>(capacity)
-                                                   ? capacity
-                                                   : static_cast<std::size_t>(integral_count_as_double);
+                const double      integral_count_as_double = std::floor(exact_particle_count);
+                const std::size_t capacity                 = remaining_capacity();
+                const std::size_t integral_count           = integral_count_as_double >= static_cast<double>(capacity)
+                                                                 ? capacity
+                                                                 : static_cast<std::size_t>(integral_count_as_double);
 
-            positions.reserve(positions.size() + integral_count + 1);
-            for (std::size_t particle_index = 0; particle_index < integral_count; ++particle_index) {
-                positions.push_back(
-                    m_list_element_contact_ptr[i]->draw_uniform_random_point_inside_element(m_contact_rng));
-                record_contact_injection(type, particle_weight, m_list_element_contact_owner_index[i]);
-            }
+                positions.reserve(positions.size() + integral_count + 1);
+                for (std::size_t particle_index = 0; particle_index < integral_count; ++particle_index) {
+                    positions.push_back(
+                        m_list_element_contact_ptr[i]->draw_uniform_random_point_inside_element(m_contact_rng));
+                    record_contact_injection(type, particle_weight, m_list_element_contact_owner_index[i]);
+                }
 
-            if (remaining_capacity() == 0 || integral_count_as_double > static_cast<double>(integral_count)) {
-                continue;
+                if (remaining_capacity() == 0 || integral_count_as_double > static_cast<double>(integral_count)) {
+                    continue;
+                }
+                const double fractional_count = exact_particle_count - integral_count_as_double;
+                if (fractional_count > 0.0 && uniform01(m_contact_rng) < fractional_count) {
+                    positions.push_back(
+                        m_list_element_contact_ptr[i]->draw_uniform_random_point_inside_element(m_contact_rng));
+                    record_contact_injection(type, particle_weight, m_list_element_contact_owner_index[i]);
+                }
             }
-            const double fractional_count = exact_particle_count - integral_count_as_double;
-            if (fractional_count > 0.0 && uniform01(m_contact_rng) < fractional_count) {
-                positions.push_back(
-                    m_list_element_contact_ptr[i]->draw_uniform_random_point_inside_element(m_contact_rng));
-                record_contact_injection(type, particle_weight, m_list_element_contact_owner_index[i]);
-            }
-        }
-    };
+        };
 
     allocate_positions_by_local_deficit(electron_charge_to_add, electron_positions, carrier_type::electron);
     allocate_positions_by_local_deficit(hole_charge_to_add, hole_positions, carrier_type::hole);
@@ -639,10 +658,17 @@ void self_consistent_device_admc_simulation_2d::run_self_consistent_transport_si
 
     fmt::print("START 2D SELF-CONSISTENT ADMC SIMULATION\n");
     fmt::print("Total iterations: {}\n", total_iterations);
-    fmt::print("Poisson frequency: {}\n", poisson_frequency);
+    fmt::print("Electric field mode: {}\n",
+               m_self_consistent_options.m_common.m_frozen_field_mode ? "frozen zero field" : "self-consistent");
+    if (!m_self_consistent_options.m_common.m_frozen_field_mode) {
+        fmt::print("Poisson frequency: {}\n", poisson_frequency);
+    }
 
     reset_element_charges();
     const auto finalize_poisson_batch = [&]() {
+        if (m_self_consistent_options.m_common.m_frozen_field_mode) {
+            return;
+        }
         if (poisson_sample_count == 0) {
             // A voltage event immediately following a completed batch still
             // needs a field update before the next transport step.
@@ -651,9 +677,9 @@ void self_consistent_device_admc_simulation_2d::run_self_consistent_transport_si
         }
 
         const double sample_count = static_cast<double>(poisson_sample_count);
-        ramo_current_electron = accumulator_ramo_current_electron / sample_count;
-        ramo_current_hole     = accumulator_ramo_current_hole / sample_count;
-        ramo_current          = ramo_current_electron + ramo_current_hole;
+        ramo_current_electron     = accumulator_ramo_current_electron / sample_count;
+        ramo_current_hole         = accumulator_ramo_current_hole / sample_count;
+        ramo_current              = ramo_current_electron + ramo_current_hole;
 
         add_charges_at_contacts(poisson_sample_count);
         m_history.set_last_contact_flow(collected_contact_electron_currents_A(),
@@ -669,7 +695,7 @@ void self_consistent_device_admc_simulation_2d::run_self_consistent_transport_si
         update_self_consistent_potential(false);
         reset_element_charges();
 
-        poisson_sample_count = 0;
+        poisson_sample_count              = 0;
         accumulator_ramo_current_electron = 0.0;
         accumulator_ramo_current_hole     = 0.0;
     };
@@ -693,14 +719,23 @@ void self_consistent_device_admc_simulation_2d::run_self_consistent_transport_si
         }
 
         advance_particles_one_time_step();
-        add_particle_charges_to_elements();
-        ++poisson_sample_count;
+        if (!m_self_consistent_options.m_common.m_frozen_field_mode) {
+            add_particle_charges_to_elements();
+            ++poisson_sample_count;
+        }
 
         const auto [electron_current, hole_current] = last_ramo_current();
-        accumulator_ramo_current_electron += electron_current;
-        accumulator_ramo_current_hole += hole_current;
+        if (m_self_consistent_options.m_common.m_frozen_field_mode) {
+            ramo_current_electron = electron_current;
+            ramo_current_hole     = hole_current;
+            ramo_current          = electron_current + hole_current;
+        } else {
+            accumulator_ramo_current_electron += electron_current;
+            accumulator_ramo_current_hole += hole_current;
+        }
 
-        const bool should_update_poisson = poisson_sample_count == poisson_frequency;
+        const bool should_update_poisson =
+            !m_self_consistent_options.m_common.m_frozen_field_mode && poisson_sample_count == poisson_frequency;
         if (should_update_poisson) {
             finalize_poisson_batch();
         }

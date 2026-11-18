@@ -90,7 +90,11 @@ void run_self_consistent_device_pbmc_simulation(const self_consistent_device_pbm
     fmt::print("  material: {}\n", material_symbol);
     fmt::print("  final time: {:.6e} s\n", config.device_options.m_t_max);
     fmt::print("  time step: {:.6e} s\n", config.device_options.m_time_step);
-    fmt::print("  Poisson frequency: {}\n", config.self_consistent_options_2d.m_common.m_poisson_frequency);
+    fmt::print("  electric field mode: {}\n",
+               common_options.m_frozen_field_mode ? "frozen zero field" : "self-consistent");
+    if (!common_options.m_frozen_field_mode) {
+        fmt::print("  Poisson frequency: {}\n", common_options.m_poisson_frequency);
+    }
     fmt::print("  contact voltages:\n");
     for (const auto& [contact_name, voltage_V] : config.self_consistent_options_2d.m_common.m_contact_voltages_V) {
         fmt::print("    {}: {:.6e} V\n", contact_name, voltage_V);
@@ -224,6 +228,9 @@ void run_self_consistent_device_pbmc_simulation(const self_consistent_device_pbm
 
     manifest.add("self_consistent", "poisson_frequency", common_options.m_poisson_frequency);
     manifest.add("self_consistent", "frozen_field_mode", common_options.m_frozen_field_mode);
+    manifest.add("self_consistent",
+                 "electric_field_source",
+                 common_options.m_frozen_field_mode ? "zero" : "self_consistent_poisson");
     manifest.add("self_consistent", "ramo_electrode", common_options.m_ramo_electrode);
     for (const auto& [contact_name, voltage_V] : common_options.m_contact_voltages_V) {
         manifest.add("contact_voltages_V", contact_name, voltage_V);

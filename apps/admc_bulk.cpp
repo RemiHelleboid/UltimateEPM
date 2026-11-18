@@ -92,6 +92,8 @@ int main(int argc, const char** argv) {
         TCLAP::ValueArg<double> arg_ez("", "Ez", "Electric field z component in V/cm.", false, 0.0, "double");
         TCLAP::ValueArg<std::uint64_t> arg_seed("", "seed", "Random-number seed.", false, 5489u, "uint64");
         TCLAP::SwitchArg arg_export_history("E", "export", "Export particle histories to CSV files.", false);
+        TCLAP::SwitchArg arg_export_displacements(
+            "", "export-displacements", "Export one compact CSV with final particle displacements.", false);
 
         cmd.add(arg_output);
         cmd.add(arg_carrier);
@@ -105,6 +107,7 @@ int main(int argc, const char** argv) {
         cmd.add(arg_ez);
         cmd.add(arg_seed);
         cmd.add(arg_export_history);
+        cmd.add(arg_export_displacements);
         cmd.parse(argc, argv);
 
         if (arg_particles.getValue() < 2) {
@@ -141,6 +144,9 @@ int main(int argc, const char** argv) {
             const std::string file_prefix =
                 (output_directory / ("simulation_results_" + std::to_string(std::time(nullptr)))).string();
             simulation.export_particles_history_to_csv(file_prefix);
+        }
+        if (arg_export_displacements.getValue()) {
+            simulation.export_final_displacements_to_csv((output_directory / "final_displacements.csv").string());
         }
 
         const auto& diffusion = simulation.diffusion_observables();

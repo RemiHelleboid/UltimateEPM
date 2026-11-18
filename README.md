@@ -76,7 +76,7 @@ Find more informations on [GMSH Website](https://gmsh.info/).
 ### Compilation
 
 *    `git clone https://github.com/RemiHelleboid/EmpiricalPseudopotential.git`  
-*    `cd EmpiricalPseudopotential`  
+*    `cd UltimateEPM`  
 *    `mkdir build && cd build`  
 *    `cmake ..`  
 *    `make`  

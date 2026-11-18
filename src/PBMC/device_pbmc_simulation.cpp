@@ -1711,6 +1711,71 @@ void device_pbmc_simulation::publish_mesh_particle_local_average_energy() const 
     }
 }
 
+void device_pbmc_simulation::publish_mesh_particle_local_average_speed() const {
+    auto *mesh = m_device.get_p_mesh();
+    if (mesh == nullptr) {
+        return;
+    }
+
+    const auto                                             list_bulk_elements = mesh->get_list_bulk_element();
+    std::unordered_map<const mesh::element *, std::size_t> element_indices;
+    element_indices.reserve(list_bulk_elements.size());
+    for (std::size_t index = 0; index < list_bulk_elements.size(); ++index) {
+        element_indices.emplace(list_bulk_elements[index].get(), index);
+    }
+
+    std::vector<double> particle_count(list_bulk_elements.size(), 0.0);
+    std::vector<double> speed_sum_m_per_s(list_bulk_elements.size(), 0.0);
+    for (const auto &p_particle : m_list_particles) {
+        const auto index_it = element_indices.find(p_particle->get_containing_element());
+        if (index_it == element_indices.end()) {
+            continue;
+        }
+
+        const std::size_t index = index_it->second;
+        particle_count[index] += 1.0;
+        speed_sum_m_per_s[index] += p_particle->state().velocity.norm();
+    }
+
+    std::vector<double> average_speed_m_per_s(list_bulk_elements.size(), 0.0);
+    for (std::size_t index = 0; index < list_bulk_elements.size(); ++index) {
+        if (particle_count[index] > 0.0) {
+            average_speed_m_per_s[index] = speed_sum_m_per_s[index] / particle_count[index];
+        }
+    }
+
+    const std::string field_name = "particle_local_average_speed_m_per_s";
+    if (mesh->scalar_function_exists(field_name)) {
+        mesh->remove_scalar_function(field_name);
+    }
+
+    for (const auto &region : mesh->get_list_bulk_region()) {
+        const auto               region_elements = region.get_list_elements();
+        std::vector<double>      region_values;
+        std::vector<std::size_t> region_element_indices;
+        region_values.reserve(region_elements.size());
+        region_element_indices.reserve(region_elements.size());
+
+        for (const auto &element : region_elements) {
+            const auto index_it = element_indices.find(element.get());
+            region_values.push_back(index_it == element_indices.end() ? 0.0
+                                                                       : average_speed_m_per_s[index_it->second]);
+            region_element_indices.push_back(element->get_index());
+        }
+
+        auto dataset = std::make_shared<mesh::dataset<double>>(field_name,
+                                                               mesh->get_total_number_dataset() + 1,
+                                                               region.get_index(),
+                                                               region_values,
+                                                               region_element_indices,
+                                                               mesh::DataType::scalar,
+                                                               mesh::DataLocationType::cell,
+                                                               1);
+        mesh->add_scalar_dataset(dataset);
+        mesh->add_scalar_data_to_elements(*dataset);
+    }
+}
+
 void device_pbmc_simulation::publish_mesh_particle_local_current_density() const {
     auto *mesh = m_device.get_p_mesh();
     if (mesh == nullptr) {
@@ -1785,6 +1850,7 @@ void device_pbmc_simulation::export_current_mesh_as_vtk(const std::string &direc
     const std::filesystem::path pvd_path = output_directory / "mesh.pvd";
 
     publish_mesh_particle_local_average_energy();
+    publish_mesh_particle_local_average_speed();
     publish_mesh_particle_local_current_density();
     file::export_as_vtu(*(m_device.get_p_mesh()), vtu_path.string());
 

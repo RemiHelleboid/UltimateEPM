@@ -18,7 +18,9 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 namespace uepm::PBMC {
@@ -558,6 +560,24 @@ void bulk_pbmc_simulation::export_particles_history_to_csv(const std::string& pr
                                 snapshot.gamma,
                                 snapshot.valley_index);
         }
+    }
+}
+
+void bulk_pbmc_simulation::export_final_displacements_to_csv(const std::string& filename) const {
+    std::ofstream file(filename);
+    if (!file.is_open()) {
+        throw std::runtime_error("cannot open final-displacement output file: " + filename);
+    }
+    file << std::setprecision(std::numeric_limits<double>::max_digits10);
+    file << "particle_index,time_s,dx_m,dy_m,dz_m,vx_m_per_s,vy_m_per_s,vz_m_per_s\n";
+    for (const auto& particle : m_particles) {
+        const auto& position_um = particle.state().position;
+        const auto& velocity_m_per_s = particle.state().velocity;
+        file << particle.index() << ',' << particle.state().time << ','
+             << position_um.x() * uepm::units::micron_to_meter << ','
+             << position_um.y() * uepm::units::micron_to_meter << ','
+             << position_um.z() * uepm::units::micron_to_meter << ',' << velocity_m_per_s.x() << ','
+             << velocity_m_per_s.y() << ',' << velocity_m_per_s.z() << '\n';
     }
 }
 

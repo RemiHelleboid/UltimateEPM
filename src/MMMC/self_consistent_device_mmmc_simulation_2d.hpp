@@ -15,10 +15,13 @@
 #include <cstdint>
 #include <memory>
 #include <random>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "admc_transport.hpp"
 #include "device_admc_simulation.hpp"
+#include "mmmc_particle_pools.hpp"
 #include "mmmc_policy.hpp"
 #include "pbmc_self_consistent_device_simulation_base.hpp"
 #include "poisson_solver_2d.hpp"
@@ -72,6 +75,7 @@ class self_consistent_device_mmmc_simulation_2d : public PBMC::self_consistent_d
     void export_current_mmmc_snapshot() const;
     void export_mmmc_particle_state_csv(const std::string& filename) const;
     void export_all_mmmc_trajectories_as_csv(const std::string& directory) const;
+    void export_interface_diagnostics_csv(const std::string& filename) const;
 
     void reset_element_charges();
     void add_particle_charges_to_elements();
@@ -81,6 +85,41 @@ class self_consistent_device_mmmc_simulation_2d : public PBMC::self_consistent_d
     struct transfer_counters {
         std::size_t pbmc_to_admc = 0;
         std::size_t admc_to_pbmc = 0;
+    };
+
+    struct transfer_memory {
+        transfer_direction direction = transfer_direction::pbmc_to_admc;
+        std::size_t        iteration = 0;
+    };
+
+    struct interface_diagnostic_sample {
+        std::size_t iteration                          = 0;
+        double      time_s                             = 0.0;
+        std::size_t pbmc_particle_count                = 0;
+        std::size_t admc_particle_count                = 0;
+        double      pbmc_total_weight                  = 0.0;
+        double      admc_total_weight                  = 0.0;
+        std::size_t pbmc_buffer_particle_count         = 0;
+        std::size_t admc_buffer_particle_count         = 0;
+        double      pbmc_buffer_weight                 = 0.0;
+        double      admc_buffer_weight                 = 0.0;
+        std::size_t pbmc_to_admc_attempt_count         = 0;
+        std::size_t admc_to_pbmc_attempt_count         = 0;
+        std::size_t pbmc_to_admc_filter_eligible_count = 0;
+        std::size_t admc_to_pbmc_filter_eligible_count = 0;
+        std::size_t pbmc_to_admc_rejected_count        = 0;
+        std::size_t admc_to_pbmc_rejected_count        = 0;
+        std::size_t pbmc_to_admc_count                 = 0;
+        std::size_t admc_to_pbmc_count                 = 0;
+        double      pbmc_to_admc_weight                = 0.0;
+        double      admc_to_pbmc_weight                = 0.0;
+        double      net_weight_rate_per_s              = 0.0;
+        double      signed_charge_transfer_current_A   = 0.0;
+        std::size_t rapid_recross_count                = 0;
+        double      rapid_recross_weight               = 0.0;
+        double      mean_rapid_recross_interval_steps  = 0.0;
+        std::size_t buffer_exit_count                  = 0;
+        double      mean_buffer_residence_steps        = 0.0;
     };
 
     options_device_MMMC                     m_mmmc_options{};
@@ -98,12 +137,19 @@ class self_consistent_device_mmmc_simulation_2d : public PBMC::self_consistent_d
     std::vector<mesh::vector3>                  m_list_element_contact_inward_direction;
     std::vector<std::vector<mesh::vector3>>     m_list_element_contact_face_vertices;
 
-    std::minstd_rand                 m_contact_rng;
-    std::mt19937_64                  m_admc_rng;
-    std::uint64_t                    m_policy_seed = 0;
-    std::normal_distribution<double> m_standard_normal{0.0, 1.0};
-    transfer_counters                m_last_transfer_counters{};
-    transfer_counters                m_total_transfer_counters{};
+    std::minstd_rand                                   m_contact_rng;
+    std::mt19937_64                                    m_admc_rng;
+    std::uint64_t                                      m_policy_seed = 0;
+    std::normal_distribution<double>                   m_standard_normal{0.0, 1.0};
+    transfer_counters                                  m_last_transfer_counters{};
+    transfer_counters                                  m_last_transfer_attempt_counters{};
+    transfer_counters                                  m_last_filter_eligible_counters{};
+    transfer_counters                                  m_last_rejected_transfer_counters{};
+    transfer_counters                                  m_total_transfer_counters{};
+    std::vector<transfer_event>                        m_step_transfer_events{};
+    std::vector<interface_diagnostic_sample>           m_interface_diagnostics{};
+    std::unordered_map<std::uint64_t, transfer_memory> m_last_transfer_by_particle{};
+    std::unordered_map<std::uint64_t, std::size_t>     m_buffer_entry_iteration{};
 
     void validate_self_consistent_options() const;
     void initialize_contact_elements();
@@ -120,7 +166,8 @@ class self_consistent_device_mmmc_simulation_2d : public PBMC::self_consistent_d
 
     void add_charges_at_contacts(std::size_t poisson_frequency);
     void add_missing_contact_charge_to_poisson_reservoir(std::size_t accumulation_steps);
-    void apply_transport_policy();
+    void apply_transport_policy(bool filter_crossings = true);
+    void record_interface_diagnostics(std::size_t completed_iteration, double sample_time_s);
     void advance_mmmc_particles_one_time_step();
     void advance_admc_particles_one_time_step(double dt_s);
     void update_admc_element_and_check_boundary(ADMC::device_admc_particle& particle);

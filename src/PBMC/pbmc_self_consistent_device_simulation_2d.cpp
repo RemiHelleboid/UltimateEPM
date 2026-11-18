@@ -252,6 +252,12 @@ void self_consistent_device_pbmc_simulation_2d::place_initial_charges_according_
 
     add_particles_at_positions(hole_positions, particle_type::hole, particle_weight);
 
+    if (common_options().m_frozen_field_mode) {
+        reset_element_charges();
+        fmt::print("Initial particles placed according to doping.\n");
+        return;
+    }
+
     reset_element_charges();
     add_particle_charges_to_elements();
     recompute_vertex_space_charge_from_element_charges(1);
@@ -440,6 +446,13 @@ void self_consistent_device_pbmc_simulation_2d::initialize_poisson_solver() {
     }
     fmt::print("Unitary potential computed. Max value: {:.6e}\n", unitary_potential_max);
 
+    if (common_options().m_frozen_field_mode) {
+        m_poisson_solver.set_solution(
+            fem::EigenVector::Zero(static_cast<Eigen::Index>(m_device.get_p_mesh()->get_nb_vertices())));
+        m_poisson_solver.add_solution_to_mesh_functions("PoissonSolution", true);
+        return;
+    }
+
     // The weighting-potential solve modifies the matrix. Reassemble it for the
     // physical Poisson problem and constrain every configured contact.
     m_poisson_solver.compute_stiffness_matrix();
@@ -502,6 +515,13 @@ void self_consistent_device_pbmc_simulation_2d::initialize_particles_for_self_co
     if (!common_options().m_initial_particle_state_file.empty()) {
         load_particles_from_state_csv(common_options().m_initial_particle_state_file);
         flatten_particle_positions_for_2d();
+        if (common_options().m_frozen_field_mode) {
+            for (auto& particle : m_list_particles) {
+                particle->state().electric_field = {};
+            }
+            reset_element_charges();
+            return;
+        }
         reset_element_charges();
         add_particle_charges_to_elements();
         recompute_vertex_space_charge_from_element_charges(1);
@@ -514,6 +534,12 @@ void self_consistent_device_pbmc_simulation_2d::initialize_particles_for_self_co
         place_initial_charges_according_to_doping(common_options().m_initial_particle_weight);
     }
     flatten_particle_positions_for_2d();
+    if (common_options().m_frozen_field_mode) {
+        for (auto& particle : m_list_particles) {
+            particle->state().electric_field = {};
+        }
+        reset_element_charges();
+    }
 }
 
 void self_consistent_device_pbmc_simulation_2d::add_particle_charges_to_elements() {
@@ -545,6 +571,9 @@ void self_consistent_device_pbmc_simulation_2d::recompute_vertex_space_charge_fr
 }
 
 void self_consistent_device_pbmc_simulation_2d::update_self_consistent_potential(bool publish_mesh_functions) {
+    if (common_options().m_frozen_field_mode) {
+        return;
+    }
     const bool nonlinear_ready =
         common_options().m_nonlinear_steady_state_poisson &&
         m_previous_poisson_solution.size() == static_cast<Eigen::Index>(m_device.get_p_mesh()->get_nb_vertices());
@@ -650,7 +679,11 @@ void self_consistent_device_pbmc_simulation_2d::run_self_consistent_transport_si
 
     fmt::print("START 2D SELF-CONSISTENT PBMC SIMULATION\n");
     fmt::print("Total iterations: {}\n", total_iterations);
-    fmt::print("Poisson frequency: {}\n", poisson_frequency());
+    fmt::print("Electric field mode: {}\n",
+               common_options().m_frozen_field_mode ? "frozen zero field" : "self-consistent");
+    if (!common_options().m_frozen_field_mode) {
+        fmt::print("Poisson frequency: {}\n", poisson_frequency());
+    }
 
     double accumulator_ramo_current_electron = 0.0;
     double accumulator_ramo_current_hole     = 0.0;
@@ -663,10 +696,15 @@ void self_consistent_device_pbmc_simulation_2d::run_self_consistent_transport_si
 
     std::size_t poisson_sample_count = 0;
     std::size_t nonlinear_warmup_steps_remaining =
-        common_options().m_nonlinear_steady_state_poisson ? common_options().m_nonlinear_poisson_warmup_steps : 0;
+        !common_options().m_frozen_field_mode && common_options().m_nonlinear_steady_state_poisson
+            ? common_options().m_nonlinear_poisson_warmup_steps
+            : 0;
     bool terminated_early = false;
 
     const auto finalize_poisson_batch = [&](double sample_time_s) {
+        if (common_options().m_frozen_field_mode) {
+            return;
+        }
         if (poisson_sample_count == 0) {
             // A voltage event immediately following a completed batch still
             // needs to update the field before the next transport step.
@@ -732,13 +770,13 @@ void self_consistent_device_pbmc_simulation_2d::run_self_consistent_transport_si
         transport_particles_one_time_step();
 
         const auto currents         = compute_ramo_currents(true, true);
-        const bool is_sampling_step = nonlinear_warmup_steps_remaining == 0;
+        const bool is_sampling_step = !common_options().m_frozen_field_mode && nonlinear_warmup_steps_remaining == 0;
         if (is_sampling_step) {
             add_particle_charges_to_elements();
             ++poisson_sample_count;
             accumulator_ramo_current_electron += currents.electron;
             accumulator_ramo_current_hole += currents.hole;
-        } else {
+        } else if (nonlinear_warmup_steps_remaining > 0) {
             --nonlinear_warmup_steps_remaining;
         }
 
@@ -751,7 +789,8 @@ void self_consistent_device_pbmc_simulation_2d::run_self_consistent_transport_si
         probe_ramo_current_hole     = currents.probe_hole;
         probe_ramo_current          = probe_ramo_current_electron + probe_ramo_current_hole;
 
-        const bool should_update_poisson = poisson_sample_count == poisson_frequency();
+        const bool should_update_poisson =
+            !common_options().m_frozen_field_mode && poisson_sample_count == poisson_frequency();
 
         if (should_update_poisson) {
             const double poisson_sample_time_s = m_state.m_time_s + m_simulation_options.m_time_step;
@@ -818,7 +857,7 @@ void self_consistent_device_pbmc_simulation_2d::run_self_consistent_transport_si
         }
     }
 
-    if (!terminated_early && poisson_sample_count > 0) {
+    if (!common_options().m_frozen_field_mode && !terminated_early && poisson_sample_count > 0) {
         finalize_poisson_batch(m_state.m_time_s);
     }
     stream.close();

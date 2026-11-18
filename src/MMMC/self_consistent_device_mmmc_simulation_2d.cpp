@@ -21,6 +21,7 @@
 #include <iomanip>
 #include <limits>
 #include <stdexcept>
+#include <unordered_set>
 
 #include "boundary_reflection.hpp"
 #include "mmmc_particle_pools.hpp"
@@ -262,6 +263,13 @@ void self_consistent_device_mmmc_simulation_2d::initialize_poisson_solver() {
         throw std::runtime_error("MMMC unitary potential maximum is non-positive.");
     }
 
+    if (common_options().m_frozen_field_mode) {
+        m_poisson_solver.set_solution(
+            fem::EigenVector::Zero(static_cast<Eigen::Index>(m_device.get_p_mesh()->get_nb_vertices())));
+        m_poisson_solver.add_solution_to_mesh_functions("PoissonSolution", true);
+        return;
+    }
+
     m_poisson_solver.compute_stiffness_matrix();
     m_unconstrained_poisson_stiffness = m_poisson_solver.get_lhs_matrix();
     m_poisson_solver.compute_second_member(0.0);
@@ -280,7 +288,19 @@ void self_consistent_device_mmmc_simulation_2d::initialize_particles_for_self_co
         place_initial_charges_according_to_doping(common_options().m_initial_particle_weight);
     }
 
-    apply_transport_policy();
+    // Initial model assignment is not a physical interface crossing and must
+    // not be filtered by the crossing-acceptance experiment.
+    apply_transport_policy(false);
+    if (common_options().m_frozen_field_mode) {
+        for (auto& particle : m_list_particles) {
+            particle->state().electric_field = {};
+        }
+        for (auto& particle : m_admc_particles) {
+            particle.particle.state().electric_field_V_per_m = {};
+        }
+        reset_element_charges();
+        return;
+    }
     reset_element_charges();
     add_particle_charges_to_elements();
     recompute_vertex_space_charge_from_element_charges(1);
@@ -392,6 +412,9 @@ void self_consistent_device_mmmc_simulation_2d::recompute_vertex_space_charge_fr
 }
 
 void self_consistent_device_mmmc_simulation_2d::update_self_consistent_potential(bool publish_mesh_functions) {
+    if (common_options().m_frozen_field_mode) {
+        return;
+    }
     const bool nonlinear_ready =
         common_options().m_nonlinear_steady_state_poisson &&
         m_previous_poisson_solution.size() == static_cast<Eigen::Index>(m_device.get_p_mesh()->get_nb_vertices());
@@ -741,23 +764,38 @@ void self_consistent_device_mmmc_simulation_2d::remove_collected_admc_particles(
     std::erase_if(m_admc_particles, [](const auto& particle) { return particle.crossed_contact; });
 }
 
-void self_consistent_device_mmmc_simulation_2d::apply_transport_policy() {
+void self_consistent_device_mmmc_simulation_2d::apply_transport_policy(bool filter_crossings) {
     particle_pools pools;
     pools.m_pbmc_particles = std::move(m_list_particles);
     pools.m_admc_particles = std::move(m_admc_particles);
     pools.apply_policy(m_self_consistent_options.m_policy,
                        m_policy_seed,
                        transport_for(PBMC::particle_type::electron),
-                       transport_for(PBMC::particle_type::hole));
-    m_list_particles                      = std::move(pools.m_pbmc_particles);
-    m_admc_particles                      = std::move(pools.m_admc_particles);
-    m_last_transfer_counters.pbmc_to_admc = pools.m_last_transfer_counters.m_pbmc_to_admc;
-    m_last_transfer_counters.admc_to_pbmc = pools.m_last_transfer_counters.m_admc_to_pbmc;
-    m_total_transfer_counters.pbmc_to_admc += m_last_transfer_counters.pbmc_to_admc;
-    m_total_transfer_counters.admc_to_pbmc += m_last_transfer_counters.admc_to_pbmc;
+                       transport_for(PBMC::particle_type::hole),
+                       m_state.m_iteration,
+                       filter_crossings,
+                       m_simulation_options.m_time_step);
+    m_list_particles                               = std::move(pools.m_pbmc_particles);
+    m_admc_particles                               = std::move(pools.m_admc_particles);
+    m_last_transfer_counters.pbmc_to_admc          = pools.m_last_transfer_counters.m_pbmc_to_admc;
+    m_last_transfer_counters.admc_to_pbmc          = pools.m_last_transfer_counters.m_admc_to_pbmc;
+    m_last_transfer_attempt_counters.pbmc_to_admc  = pools.m_last_transfer_attempt_counters.m_pbmc_to_admc;
+    m_last_transfer_attempt_counters.admc_to_pbmc  = pools.m_last_transfer_attempt_counters.m_admc_to_pbmc;
+    m_last_filter_eligible_counters.pbmc_to_admc   = pools.m_last_filter_eligible_counters.m_pbmc_to_admc;
+    m_last_filter_eligible_counters.admc_to_pbmc   = pools.m_last_filter_eligible_counters.m_admc_to_pbmc;
+    m_last_rejected_transfer_counters.pbmc_to_admc = pools.m_last_rejected_transfer_counters.m_pbmc_to_admc;
+    m_last_rejected_transfer_counters.admc_to_pbmc = pools.m_last_rejected_transfer_counters.m_admc_to_pbmc;
+    if (filter_crossings) {
+        m_total_transfer_counters.pbmc_to_admc += m_last_transfer_counters.pbmc_to_admc;
+        m_total_transfer_counters.admc_to_pbmc += m_last_transfer_counters.admc_to_pbmc;
+        m_step_transfer_events.insert(m_step_transfer_events.end(),
+                                      pools.m_last_transfer_events.begin(),
+                                      pools.m_last_transfer_events.end());
+    }
 }
 
 void self_consistent_device_mmmc_simulation_2d::advance_mmmc_particles_one_time_step() {
+    m_step_transfer_events.clear();
     const double      dt_s                 = m_simulation_options.m_time_step;
     const std::size_t total_particle_limit = m_simulation_options.m_max_number_particle;
     m_simulation_options.m_max_number_particle =
@@ -771,6 +809,109 @@ void self_consistent_device_mmmc_simulation_2d::advance_mmmc_particles_one_time_
     m_simulation_options.m_max_number_particle = total_particle_limit;
     advance_admc_particles_one_time_step(dt_s);
     apply_transport_policy();
+}
+
+void self_consistent_device_mmmc_simulation_2d::record_interface_diagnostics(std::size_t completed_iteration,
+                                                                             double      sample_time_s) {
+    constexpr std::size_t       rapid_recross_window_steps = 10;
+    const double                dt_s                       = m_simulation_options.m_time_step;
+    interface_diagnostic_sample sample{
+        .iteration                          = completed_iteration,
+        .time_s                             = sample_time_s,
+        .pbmc_particle_count                = m_list_particles.size(),
+        .admc_particle_count                = m_admc_particles.size(),
+        .pbmc_to_admc_attempt_count         = m_last_transfer_attempt_counters.pbmc_to_admc,
+        .admc_to_pbmc_attempt_count         = m_last_transfer_attempt_counters.admc_to_pbmc,
+        .pbmc_to_admc_filter_eligible_count = m_last_filter_eligible_counters.pbmc_to_admc,
+        .admc_to_pbmc_filter_eligible_count = m_last_filter_eligible_counters.admc_to_pbmc,
+        .pbmc_to_admc_rejected_count        = m_last_rejected_transfer_counters.pbmc_to_admc,
+        .admc_to_pbmc_rejected_count        = m_last_rejected_transfer_counters.admc_to_pbmc,
+    };
+
+    const auto particle_key = [](std::size_t index, PBMC::particle_type type) {
+        return 2ULL * static_cast<std::uint64_t>(index) +
+               (type == PBMC::particle_type::hole ? std::uint64_t{1} : std::uint64_t{0});
+    };
+    const auto is_in_buffer = [&](const mesh::vector3& position_um) {
+        const double admc_probability = m_self_consistent_options.m_policy.admc_probability_at(position_um);
+        return admc_probability > 0.0 && admc_probability < 1.0;
+    };
+
+    std::unordered_set<std::uint64_t> particles_in_buffer;
+    for (const auto& particle : m_list_particles) {
+        sample.pbmc_total_weight += particle->weight();
+        if (!is_in_buffer(particle->state().position)) {
+            continue;
+        }
+        ++sample.pbmc_buffer_particle_count;
+        sample.pbmc_buffer_weight += particle->weight();
+        const auto key = particle_key(particle->index(), particle->type());
+        particles_in_buffer.insert(key);
+        m_buffer_entry_iteration.try_emplace(key, completed_iteration);
+    }
+    for (const auto& particle : m_admc_particles) {
+        sample.admc_total_weight += particle.weight;
+        const auto position_um = to_mesh_position_um(particle.particle.state().position_m);
+        if (!is_in_buffer(position_um)) {
+            continue;
+        }
+        ++sample.admc_buffer_particle_count;
+        sample.admc_buffer_weight += particle.weight;
+        const auto type = to_pbmc_type(particle.particle.type());
+        const auto key  = particle_key(particle.particle.index(), type);
+        particles_in_buffer.insert(key);
+        m_buffer_entry_iteration.try_emplace(key, completed_iteration);
+    }
+
+    double completed_residence_steps = 0.0;
+    for (auto it = m_buffer_entry_iteration.begin(); it != m_buffer_entry_iteration.end();) {
+        if (particles_in_buffer.contains(it->first)) {
+            ++it;
+            continue;
+        }
+        completed_residence_steps += static_cast<double>(completed_iteration - it->second);
+        ++sample.buffer_exit_count;
+        it = m_buffer_entry_iteration.erase(it);
+    }
+    if (sample.buffer_exit_count > 0) {
+        sample.mean_buffer_residence_steps = completed_residence_steps / static_cast<double>(sample.buffer_exit_count);
+    }
+
+    double rapid_recross_interval_steps = 0.0;
+    double signed_charge_transferred_C  = 0.0;
+    for (const auto& event : m_step_transfer_events) {
+        const double direction_sign = event.direction == transfer_direction::pbmc_to_admc ? 1.0 : -1.0;
+        if (event.direction == transfer_direction::pbmc_to_admc) {
+            ++sample.pbmc_to_admc_count;
+            sample.pbmc_to_admc_weight += event.weight;
+        } else {
+            ++sample.admc_to_pbmc_count;
+            sample.admc_to_pbmc_weight += event.weight;
+        }
+
+        const double charge_sign = event.particle_type == PBMC::particle_type::electron ? -1.0 : 1.0;
+        signed_charge_transferred_C += direction_sign * charge_sign * constants::q_e * event.weight;
+
+        const auto key = particle_key(event.particle_index, event.particle_type);
+        if (const auto previous = m_last_transfer_by_particle.find(key);
+            previous != m_last_transfer_by_particle.end() && previous->second.direction != event.direction) {
+            const std::size_t interval_steps = completed_iteration - previous->second.iteration;
+            if (interval_steps <= rapid_recross_window_steps) {
+                ++sample.rapid_recross_count;
+                sample.rapid_recross_weight += event.weight;
+                rapid_recross_interval_steps += static_cast<double>(interval_steps);
+            }
+        }
+        m_last_transfer_by_particle[key] = {.direction = event.direction, .iteration = completed_iteration};
+    }
+
+    sample.net_weight_rate_per_s            = (sample.pbmc_to_admc_weight - sample.admc_to_pbmc_weight) / dt_s;
+    sample.signed_charge_transfer_current_A = signed_charge_transferred_C / dt_s;
+    if (sample.rapid_recross_count > 0) {
+        sample.mean_rapid_recross_interval_steps =
+            rapid_recross_interval_steps / static_cast<double>(sample.rapid_recross_count);
+    }
+    m_interface_diagnostics.push_back(sample);
 }
 
 std::pair<double, double> self_consistent_device_mmmc_simulation_2d::compute_admc_ramo_current(
@@ -954,6 +1095,41 @@ void self_consistent_device_mmmc_simulation_2d::export_all_mmmc_trajectories_as_
                    << snapshot.electric_field_V_per_m.x() << ',' << snapshot.electric_field_V_per_m.y() << ','
                    << snapshot.electric_field_V_per_m.z() << '\n';
         }
+    }
+}
+
+void self_consistent_device_mmmc_simulation_2d::export_interface_diagnostics_csv(const std::string& filename) const {
+    const std::filesystem::path output_path(filename);
+    if (!output_path.parent_path().empty()) {
+        std::filesystem::create_directories(output_path.parent_path());
+    }
+    std::ofstream stream(output_path);
+    if (!stream.is_open()) {
+        throw std::runtime_error("Could not open MMMC interface diagnostics CSV file '" + filename + "'.");
+    }
+    stream << std::setprecision(std::numeric_limits<double>::max_digits10);
+    stream << "iteration,time_s,pbmc_particle_count,admc_particle_count,pbmc_total_weight,admc_total_weight,"
+              "pbmc_buffer_particle_count,admc_buffer_particle_count,pbmc_buffer_weight,admc_buffer_weight,"
+              "pbmc_to_admc_attempt_count,admc_to_pbmc_attempt_count,"
+              "pbmc_to_admc_filter_eligible_count,admc_to_pbmc_filter_eligible_count,"
+              "pbmc_to_admc_rejected_count,admc_to_pbmc_rejected_count,"
+              "pbmc_to_admc_count,admc_to_pbmc_count,pbmc_to_admc_weight,admc_to_pbmc_weight,"
+              "net_weight_rate_per_s_pbmc_to_admc_positive,signed_charge_transfer_current_A_pbmc_to_admc_positive,"
+              "rapid_recross_count_10_steps,rapid_recross_weight_10_steps,mean_rapid_recross_interval_steps,"
+              "buffer_exit_count,mean_buffer_residence_steps\n";
+    for (const auto& sample : m_interface_diagnostics) {
+        stream << sample.iteration << ',' << sample.time_s << ',' << sample.pbmc_particle_count << ','
+               << sample.admc_particle_count << ',' << sample.pbmc_total_weight << ',' << sample.admc_total_weight
+               << ',' << sample.pbmc_buffer_particle_count << ',' << sample.admc_buffer_particle_count << ','
+               << sample.pbmc_buffer_weight << ',' << sample.admc_buffer_weight << ','
+               << sample.pbmc_to_admc_attempt_count << ',' << sample.admc_to_pbmc_attempt_count << ','
+               << sample.pbmc_to_admc_filter_eligible_count << ',' << sample.admc_to_pbmc_filter_eligible_count << ','
+               << sample.pbmc_to_admc_rejected_count << ',' << sample.admc_to_pbmc_rejected_count << ','
+               << sample.pbmc_to_admc_count << ',' << sample.admc_to_pbmc_count << ',' << sample.pbmc_to_admc_weight
+               << ',' << sample.admc_to_pbmc_weight << ',' << sample.net_weight_rate_per_s << ','
+               << sample.signed_charge_transfer_current_A << ',' << sample.rapid_recross_count << ','
+               << sample.rapid_recross_weight << ',' << sample.mean_rapid_recross_interval_steps << ','
+               << sample.buffer_exit_count << ',' << sample.mean_buffer_residence_steps << '\n';
     }
 }
 
@@ -1226,15 +1402,20 @@ void self_consistent_device_mmmc_simulation_2d::run_self_consistent_transport_si
 
     fmt::print("START 2D SELF-CONSISTENT MMMC SIMULATION\n");
     fmt::print("Total iterations: {}\n", total_iterations);
-    fmt::print("Poisson frequency: {}\n", poisson_frequency());
-    fmt::print("PBMC bbox: x=[{:.6e},{:.6e}] y=[{:.6e},{:.6e}] z=[{:.6e},{:.6e}] um\n",
-               m_self_consistent_options.m_policy.m_pbmc_region_um.get_x_min(),
-               m_self_consistent_options.m_policy.m_pbmc_region_um.get_x_max(),
-               m_self_consistent_options.m_policy.m_pbmc_region_um.get_y_min(),
-               m_self_consistent_options.m_policy.m_pbmc_region_um.get_y_max(),
-               m_self_consistent_options.m_policy.m_pbmc_region_um.get_z_min(),
-               m_self_consistent_options.m_policy.m_pbmc_region_um.get_z_max());
-    fmt::print("PBMC bbox buffer width: {:.6e} um\n", m_self_consistent_options.m_policy.m_buffer_width_um);
+    fmt::print("Electric field mode: {}\n",
+               common_options().m_frozen_field_mode ? "frozen zero field" : "self-consistent");
+    if (!common_options().m_frozen_field_mode) {
+        fmt::print("Poisson frequency: {}\n", poisson_frequency());
+    }
+    fmt::print("{} bbox: x=[{:.6e},{:.6e}] y=[{:.6e},{:.6e}] z=[{:.6e},{:.6e}] um\n",
+               transport_method_name(m_self_consistent_options.m_policy.m_inside_method),
+               m_self_consistent_options.m_policy.m_transport_region_um.get_x_min(),
+               m_self_consistent_options.m_policy.m_transport_region_um.get_x_max(),
+               m_self_consistent_options.m_policy.m_transport_region_um.get_y_min(),
+               m_self_consistent_options.m_policy.m_transport_region_um.get_y_max(),
+               m_self_consistent_options.m_policy.m_transport_region_um.get_z_min(),
+               m_self_consistent_options.m_policy.m_transport_region_um.get_z_max());
+    fmt::print("BBox buffer width: {:.6e} um\n", m_self_consistent_options.m_policy.m_buffer_width_um);
 
     double accumulator_ramo_current_electron = 0.0;
     double accumulator_ramo_current_hole     = 0.0;
@@ -1247,10 +1428,15 @@ void self_consistent_device_mmmc_simulation_2d::run_self_consistent_transport_si
 
     std::size_t poisson_sample_count = 0;
     std::size_t nonlinear_warmup_steps_remaining =
-        common_options().m_nonlinear_steady_state_poisson ? common_options().m_nonlinear_poisson_warmup_steps : 0;
+        !common_options().m_frozen_field_mode && common_options().m_nonlinear_steady_state_poisson
+            ? common_options().m_nonlinear_poisson_warmup_steps
+            : 0;
     bool terminated_early = false;
 
     const auto finalize_poisson_batch = [&](double sample_time_s) {
+        if (common_options().m_frozen_field_mode) {
+            return;
+        }
         if (poisson_sample_count == 0) {
             update_self_consistent_potential(false);
             return;
@@ -1314,13 +1500,13 @@ void self_consistent_device_mmmc_simulation_2d::run_self_consistent_transport_si
         const auto admc_currents       = compute_admc_ramo_current();
         const auto admc_probe_currents = compute_admc_ramo_current(true);
 
-        const bool is_sampling_step = nonlinear_warmup_steps_remaining == 0;
+        const bool is_sampling_step = !common_options().m_frozen_field_mode && nonlinear_warmup_steps_remaining == 0;
         if (is_sampling_step) {
             add_particle_charges_to_elements();
             ++poisson_sample_count;
             accumulator_ramo_current_electron += pbmc_currents.electron + admc_currents.first;
             accumulator_ramo_current_hole += pbmc_currents.hole + admc_currents.second;
-        } else {
+        } else if (nonlinear_warmup_steps_remaining > 0) {
             --nonlinear_warmup_steps_remaining;
         }
 
@@ -1331,10 +1517,11 @@ void self_consistent_device_mmmc_simulation_2d::run_self_consistent_transport_si
         probe_ramo_current_hole     = pbmc_currents.probe_hole + admc_probe_currents.second;
         probe_ramo_current          = probe_ramo_current_electron + probe_ramo_current_hole;
 
-        if (poisson_sample_count == poisson_frequency()) {
+        if (!common_options().m_frozen_field_mode && poisson_sample_count == poisson_frequency()) {
             finalize_poisson_batch(m_state.m_time_s + m_simulation_options.m_time_step);
         }
 
+        record_interface_diagnostics(m_state.m_iteration + 1, m_state.m_time_s + m_simulation_options.m_time_step);
         m_state.m_time_s += m_simulation_options.m_time_step;
         ++m_state.m_iteration;
         update_successful_quench_detection(m_state.m_time_s, impact_events_before_step);
@@ -1406,7 +1593,7 @@ void self_consistent_device_mmmc_simulation_2d::run_self_consistent_transport_si
         }
     }
 
-    if (!terminated_early && poisson_sample_count > 0) {
+    if (!common_options().m_frozen_field_mode && !terminated_early && poisson_sample_count > 0) {
         finalize_poisson_batch(m_state.m_time_s);
     }
     history_stream.close();

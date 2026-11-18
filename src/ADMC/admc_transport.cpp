@@ -38,7 +38,9 @@ double einstein_diffusion_m2_per_s(double mobility_m2_per_V_s, double temperatur
     if (!std::isfinite(temperature_K) || temperature_K <= 0.0) {
         throw std::invalid_argument("temperature must be positive and finite");
     }
-    return mobility_m2_per_V_s * uepm::constants::k_B * temperature_K / uepm::constants::q_e;
+    // constexpr double diff_boost = 0.01;  // boost factor for diffusion, can be adjusted if needed
+    constexpr double diff_boost = 1.0;  // boost factor for diffusion, can be adjusted if needed
+    return diff_boost * mobility_m2_per_V_s * uepm::constants::k_B * temperature_K / uepm::constants::q_e;
 }
 
 void admc_transport_kernel::initialize_particle_state(admc_particle&                particle,

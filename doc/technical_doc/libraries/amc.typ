@@ -735,6 +735,10 @@ directory is interpreted from the process working directory.
   [`simulation.poisson_frequency`], [10],
   [Number of transport steps between self-consistent Poisson updates. It must
    be at least one.],
+  [`simulation.frozen_field_mode`], [`false`],
+  [Shared PBMC, ADMC, and MMMC mode that forces the physical electric field to
+   zero and disables charge deposition and transient Poisson updates. The Ramo
+   weighting field remains available for current calculation.],
   [`simulation.stop_when_no_electrons`], [`true`],
   [Stop when no electron remains in the device, subject to pending scheduled
    injection and other continuation conditions. Set to `false` to continue
@@ -1022,6 +1026,7 @@ simulation:
   temperature_K: 300
   max_particles: 1000000000
   poisson_frequency: 10
+  frozen_field_mode: false
   stop_when_no_electrons: true
 transport:
   max_energy_eV: 10

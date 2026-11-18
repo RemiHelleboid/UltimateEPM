@@ -128,4 +128,20 @@ void bulk_admc_simulation::export_particles_history_to_csv(const std::string& pr
     }
 }
 
+void bulk_admc_simulation::export_final_displacements_to_csv(const std::string& filename) const {
+    std::ofstream file(filename);
+    if (!file.is_open()) {
+        throw std::runtime_error("cannot open final-displacement output file: " + filename);
+    }
+    file << std::setprecision(std::numeric_limits<double>::max_digits10);
+    file << "particle_index,time_s,dx_m,dy_m,dz_m,vx_m_per_s,vy_m_per_s,vz_m_per_s\n";
+    for (const auto& particle : m_particles) {
+        const vector3 displacement_m = particle.state().position_m - m_config.initial_position_m;
+        const vector3 velocity_m_per_s = particle.state().total_velocity_m_per_s;
+        file << particle.index() << ',' << particle.state().time_s << ',' << displacement_m.x() << ','
+             << displacement_m.y() << ',' << displacement_m.z() << ',' << velocity_m_per_s.x() << ','
+             << velocity_m_per_s.y() << ',' << velocity_m_per_s.z() << '\n';
+    }
+}
+
 }  // namespace uepm::ADMC

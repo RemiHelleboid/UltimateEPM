@@ -24,6 +24,7 @@ struct scheduled_contact_voltage_event {
 };
 
 struct options_self_consistent_device_ADMC_common {
+    bool        m_frozen_field_mode = false;
     std::size_t m_poisson_frequency = 10;
 
     std::map<std::string, double>                m_contact_voltages_V;
