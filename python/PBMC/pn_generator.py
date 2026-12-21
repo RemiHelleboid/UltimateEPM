@@ -21,7 +21,7 @@ def smooth_log(x, values, smoothing_length):
     log_values = np.log10(values)
     smoothed_log_values = gaussian_filter1d(log_values, sigma)
 
-    return 10.0**smoothed_log_values
+    return 10.0**smoothed_log_values04
 
 
 def raw_acceptor_concentration(

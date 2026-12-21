@@ -204,7 +204,14 @@ void write_csv_results(const std::filesystem::path& directory, const hbmc_device
 
 }  // namespace
 
-void run_hbmc_device(const hbmc_device_config& config) {
+void run_hbmc_device(const hbmc_device_config& input_config) {
+    auto config = input_config;
+    const physics::material_repository repository = config.device.m_material_root.empty()
+        ? physics::material_repository{} : physics::material_repository{config.device.m_material_root};
+    if (config.device.m_options.m_enable_impact_ionization) {
+        config.device.m_options.m_impact_ionization_model =
+            fbmc::load_keldysh_impact_ionization(repository, config.device.m_material_symbol, "keldysh");
+    }
     config.validate();
     const auto& device_config = config.device;
     const auto& options = device_config.m_options;
@@ -223,12 +230,6 @@ void run_hbmc_device(const hbmc_device_config& config) {
     if (!mesh || mesh->get_dimension() != 2) throw std::invalid_argument("HBMC requires a 2D device mesh");
     device::device device(mesh);
     fbmc::add_collecting_contacts(device, *mesh, device_config.m_collecting_contacts);
-    const auto capacity = options.m_max_number_particles - explicit_count;
-    const auto donors = plan_doping_initialization(device, *mesh, device_config, capacity, particle_type::electron);
-    const auto acceptors = plan_doping_initialization(device, *mesh, device_config, capacity - donors.count, particle_type::hole);
-
-    const physics::material_repository repository = device_config.m_material_root.empty()
-        ? physics::material_repository{} : physics::material_repository{device_config.m_material_root};
     pseudopotential::Materials materials;
     materials.load_material(repository, device_config.m_material_symbol, "chel");
     auto bz = fbmc::load_bz_transport(device_config, materials.materials.at(device_config.m_material_symbol),
@@ -240,6 +241,20 @@ void run_hbmc_device(const hbmc_device_config& config) {
     fmt::print("HBMC initialization: building collision bounds and placing carriers\n");
     std::fflush(stdout);
     hbmc_device_simulation simulation(device, *bz, std::move(pbmc_material), config, hole_bz.get());
+    if (!device_config.m_restart_particles_file.empty()) {
+        const auto loaded = simulation.load_particles_from_state_csv(device_config.m_restart_particles_file);
+        fmt::print("HBMC restart: loaded {} particles at {:.6g} ps from {}\n",
+                   loaded, simulation.time_s() * 1.0e12, device_config.m_restart_particles_file);
+    }
+    const auto available_capacity = options.m_max_number_particles - simulation.active_carriers();
+    if (explicit_count > available_capacity) {
+        throw std::invalid_argument("HBMC restart and explicit initial particles exceed simulation.max_particles");
+    }
+    const auto doping_capacity = available_capacity - explicit_count;
+    const auto donors = plan_doping_initialization(device, *mesh, device_config, doping_capacity,
+                                                   particle_type::electron);
+    const auto acceptors = plan_doping_initialization(device, *mesh, device_config,
+                                                      doping_capacity - donors.count, particle_type::hole);
     place_doping_carriers(donors, simulation, options.m_random_seed);
     place_doping_carriers(acceptors, simulation, options.m_random_seed + 1);
     for (std::size_t i = 0; i < device_config.m_initial_electrons; ++i) {
@@ -259,12 +274,12 @@ void run_hbmc_device(const hbmc_device_config& config) {
     std::vector<file::vtk_time_series_record> mesh_frames;
     if (!self_consistent) {
         file::export_as_vtu(*mesh, (directory / "mesh" / "mesh.vtu").string());
-        mesh_frames.push_back({0.0, "mesh.vtu"});
+        mesh_frames.push_back({simulation.time_s(), "mesh.vtu"});
     }
     fbmc::write_device_paraview_scene(directory, "transport_model", std::pair{0.0, 1.0});
 
-    double time_s = 0.0;
-    std::size_t step = 0;
+    double time_s = simulation.time_s();
+    std::size_t step = static_cast<std::size_t>(std::llround(time_s / options.m_time_step_s));
     std::vector<file::vtk_time_series_record> frames;
     const auto export_frame = [&](bool refresh_mesh = false) {
         const bool duplicate = !frames.empty() && frames.back().m_time_s == time_s;
@@ -280,7 +295,10 @@ void run_hbmc_device(const hbmc_device_config& config) {
     };
     auto history = open_output(directory / "history.csv");
     history << "time_s,step,pbmc_electrons,fbmc_electrons,collected_electrons,band_transfers,"
-               "pbmc_holes,fbmc_holes,collected_holes,injected_electrons,injected_holes\n";
+               "pbmc_holes,fbmc_holes,collected_holes,injected_electrons,injected_holes,"
+               "impact_ionization_events,"
+               "pbmc_compute_time_s,fbmc_compute_time_s,pbmc_particle_operations,fbmc_particle_operations,"
+               "pbmc_compute_time_per_particle_operation_s,fbmc_compute_time_per_particle_operation_s\n";
     struct species_counts { std::size_t pbmc{}, fbmc{}, collected{}; };
     species_counts electrons, holes;
     const auto record = [&] {
@@ -292,15 +310,24 @@ void run_hbmc_device(const hbmc_device_config& config) {
             else if (carrier.snapshot().full_band) ++count.fbmc;
             else ++count.pbmc;
         }
+        const auto compute_times = simulation.compute_times();
         history << time_s << ',' << step << ',' << electrons.pbmc << ',' << electrons.fbmc << ',' << electrons.collected
                 << ',' << simulation.transfers().size() << ',' << holes.pbmc << ',' << holes.fbmc << ',' << holes.collected
-                << ',' << simulation.injected_electrons() << ',' << simulation.injected_holes() << '\n';
+                << ',' << simulation.injected_electrons() << ',' << simulation.injected_holes()
+                << ',' << simulation.impact_ionization_events()
+                << ',' << compute_times.pbmc_s << ',' << compute_times.fbmc_s
+                << ',' << compute_times.pbmc_particle_operations << ',' << compute_times.fbmc_particle_operations
+                << ',' << compute_times.pbmc_s_per_particle_operation()
+                << ',' << compute_times.fbmc_s_per_particle_operation() << '\n';
     };
     record();
     if (device_config.m_export_time_steps && device_config.m_export_frequency > 0) export_frame();
-    fmt::print("{} HBMC transport started: {} electrons, {} holes | candidate rate {:.6g} s^-1\n",
+    fmt::print("{} HBMC transport started: {} electrons, {} holes | candidate rate {:.6g} s^-1 "
+               "| FBMC impact ionization {} | pair creation {}\n",
                self_consistent ? "Self-consistent" : "Frozen-field", electrons.pbmc + electrons.fbmc,
-               holes.pbmc + holes.fbmc, simulation.candidate_rate_s_1());
+               holes.pbmc + holes.fbmc, simulation.candidate_rate_s_1(),
+               options.m_enable_impact_ionization ? "on" : "off",
+               options.m_enable_particle_creation ? "on" : "off");
     std::fflush(stdout);
     using clock = std::chrono::steady_clock;
     const auto started = clock::now();
@@ -308,13 +335,13 @@ void run_hbmc_device(const hbmc_device_config& config) {
     const auto can_transport = [&] {
         const auto active_electrons = electrons.pbmc + electrons.fbmc;
         const auto active = active_electrons + holes.pbmc + holes.fbmc;
-        return options.m_contact_injection_weight ||
+        return options.m_contact_injection_weight || simulation.has_pending_injections() ||
                ((!options.m_stop_when_empty || active > 0) &&
                 (!options.m_stop_when_no_electrons || active_electrons > 0));
     };
     while (time_s < options.m_final_time_s && can_transport()) {
         ++step;
-        const double next_time_s = std::min(options.m_final_time_s, static_cast<double>(step) * options.m_time_step_s);
+        const double next_time_s = std::min(options.m_final_time_s, time_s + options.m_time_step_s);
         simulation.advance(next_time_s);
         time_s = next_time_s;
         record();
@@ -324,9 +351,10 @@ void run_hbmc_device(const hbmc_device_config& config) {
         }
         const auto now = clock::now();
         if (now - last_report >= std::chrono::seconds(2)) {
-            fmt::print("HBMC progress: {:.1f}% | step {} | {} electrons, {} holes | {} transfers | elapsed {:.1f} s\n",
+            fmt::print("HBMC progress: {:.1f}% | step {} | {} electrons, {} holes | {} transfers | {} impact events | elapsed {:.1f} s\n",
                        100.0 * time_s / options.m_final_time_s, step, electrons.pbmc + electrons.fbmc, holes.pbmc + holes.fbmc,
-                       simulation.transfers().size(), std::chrono::duration<double>(now - started).count());
+                       simulation.transfers().size(), simulation.impact_ionization_events(),
+                       std::chrono::duration<double>(now - started).count());
             std::fflush(stdout);
             last_report = now;
         }
@@ -338,11 +366,21 @@ void run_hbmc_device(const hbmc_device_config& config) {
     file::write_vtk_time_collection(directory / "particles" / "particles.pvd", std::move(frames));
     write_particles_vtp(directory / "final_particles.vtp", simulation.carriers());
     write_csv_results(directory, simulation, options.m_keep_particle_history);
+    const auto compute_times = simulation.compute_times();
+    const double model_compute_time_s = compute_times.pbmc_s + compute_times.fbmc_s;
+    const double pbmc_percent = model_compute_time_s > 0.0 ? 100.0 * compute_times.pbmc_s / model_compute_time_s : 0.0;
+    const double fbmc_percent = model_compute_time_s > 0.0 ? 100.0 * compute_times.fbmc_s / model_compute_time_s : 0.0;
+    fmt::print("HBMC model compute time: PBMC {:.6f} s ({:.1f}%) | FBMC {:.6f} s ({:.1f}%)\n",
+               compute_times.pbmc_s, pbmc_percent, compute_times.fbmc_s, fbmc_percent);
+    fmt::print("HBMC compute time per particle operation: PBMC {:.3f} us ({} ops) | "
+               "FBMC {:.3f} us ({} ops)\n",
+               1.0e6 * compute_times.pbmc_s_per_particle_operation(), compute_times.pbmc_particle_operations,
+               1.0e6 * compute_times.fbmc_s_per_particle_operation(), compute_times.fbmc_particle_operations);
     fmt::print("HBMC complete at {:.6g} ps: {} electrons, {} holes | injected {} electrons and {} holes "
-               "| collected {} electrons and {} holes | {} transfers | {}\n",
+               "| collected {} electrons and {} holes | {} transfers | {} impact events | {}\n",
                time_s * 1.0e12, electrons.pbmc + electrons.fbmc, holes.pbmc + holes.fbmc,
                simulation.injected_electrons(), simulation.injected_holes(), electrons.collected, holes.collected,
-               simulation.transfers().size(), directory.string());
+               simulation.transfers().size(), simulation.impact_ionization_events(), directory.string());
 }
 
 }  // namespace uepm::hbmc

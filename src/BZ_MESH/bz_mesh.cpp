@@ -991,8 +991,13 @@ void MeshBZ::auto_set_positive_valence_band_energies() {
     for (auto&& vtx : m_list_vertices) {
         for (auto idx_band : valence_band_indices) {
             double energy = vtx.get_energy_at_band(idx_band);
-            if (energy < 0.0) {
-                vtx.set_band_energy(idx_band, std::fabs(energy));
+            if (energy <= 0.0) {
+                // Hole transport uses the positive quasiparticle energy E_h = |E_v|.
+                // Keep its derivative consistent with that transformation: for the
+                // non-positive valence energies represented here, grad(E_h) = -grad(E_v).
+                vtx.set_band_energy(idx_band, -energy);
+                vtx.set_energy_gradient_at_band(
+                    idx_band, -1.0 * vtx.get_energy_gradient_at_band(idx_band));
             }
         }
     }

@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <random>
 
 #include "hbmc_device_simulation.hpp"
@@ -110,6 +111,13 @@ TEST_CASE("HBMC resolves band transfers and silicon walls within a synchronized 
         CHECK(carriers[0].snapshot().time_s == target_time);
         CHECK(carriers[1].snapshot().time_s == target_time);
         CHECK(carriers[0].history.size() == 6);
+        const auto compute_times = simulation.compute_times();
+        CHECK(compute_times.pbmc_s > 0.0);
+        CHECK(compute_times.fbmc_s > 0.0);
+        CHECK(compute_times.pbmc_particle_operations > 0);
+        CHECK(compute_times.fbmc_particle_operations > 0);
+        CHECK(compute_times.pbmc_s_per_particle_operation() > 0.0);
+        CHECK(compute_times.fbmc_s_per_particle_operation() > 0.0);
     }
 
     SUBCASE("A hole crosses both interfaces and preserves its charge species") {
@@ -137,6 +145,57 @@ TEST_CASE("HBMC resolves band transfers and silicon walls within a synchronized 
         CHECK(pbmc->type() == uepm::PBMC::particle_type::hole);
     }
 
+    SUBCASE("Scheduled injection adds electrons and holes through the hybrid transport selector") {
+        config.fbmc_region = {{0.20, 0.0, 0.0}, {0.30, 0.25, 0.0}};
+        test_bands hole_bands(material.materials.at("Si"), uepm::mesh_bz::MeshParticleType::valence);
+        hole_bands.read_phonon_scattering_rates_from_file(rates.path);
+        options.m_scheduled_injections = {
+            {.m_time_s = 0.0,
+             .m_position_um = {0.10, 0.12, 0.0},
+             .m_particle_type = uepm::fbmc::particle_type::electron,
+             .m_weight = 2.0},
+            {.m_time_s = 0.0,
+             .m_position_um = {0.24, 0.12, 0.0},
+             .m_particle_type = uepm::fbmc::particle_type::hole,
+             .m_weight = 3.0},
+        };
+        uepm::hbmc::hbmc_device_simulation simulation(
+            device, bands, uepm::PBMC::load_pbmc_material_model(), config, &hole_bands);
+
+        CHECK(simulation.has_pending_injections());
+        simulation.advance(target_time);
+
+        CHECK_FALSE(simulation.has_pending_injections());
+        CHECK(simulation.injected_electrons() == 1);
+        CHECK(simulation.injected_holes() == 1);
+        REQUIRE(simulation.carriers().size() == 2);
+        CHECK(simulation.carriers()[0].weight == 2.0);
+        CHECK(simulation.carriers()[1].weight == 3.0);
+        CHECK_FALSE(simulation.carriers()[0].snapshot().full_band);
+        CHECK(simulation.carriers()[1].snapshot().full_band);
+    }
+
+    SUBCASE("Fixed-rate contact injection preserves fractional arrivals") {
+        options.m_contact_injection_sources = {
+            {.m_position_um = {0.10, 0.12, 0.0},
+             .m_inward_direction = {1.0, 0.0, 0.0},
+             .m_particle_type = uepm::fbmc::particle_type::electron,
+             .m_particles_per_second = 2.5 / target_time,
+             .m_weight = 4.0},
+        };
+        uepm::hbmc::hbmc_device_simulation simulation(
+            device, bands, uepm::PBMC::load_pbmc_material_model(), config);
+
+        simulation.advance(target_time);
+
+        CHECK(simulation.has_pending_injections());
+        CHECK(simulation.injected_electrons() == 2);
+        CHECK(simulation.injected_holes() == 0);
+        REQUIRE(simulation.carriers().size() == 2);
+        CHECK(simulation.carriers()[0].weight == 4.0);
+        CHECK(simulation.carriers()[1].weight == 4.0);
+    }
+
     SUBCASE("An FBMC face that coincides with the silicon wall reflects the electron") {
         config.fbmc_region = {{0.20, 0.0, 0.0}, {0.30, 0.25, 0.0}};
         config.initial_direction = uepm::mesh::vector3{0.0, -1.0, 0.0};
@@ -154,4 +213,170 @@ TEST_CASE("HBMC resolves band transfers and silicon walls within a synchronized 
         CHECK(carrier.time_s == target_time);
         CHECK(std::abs(carrier.energy_eV - *config.initial_energy_eV) < 1.0e-9);
     }
+
+    SUBCASE("FBMC impact ionization creates an electron-hole pair in HBMC") {
+        config.fbmc_region = {{0.20, 0.0, 0.0}, {0.30, 0.25, 0.0}};
+        options.m_enable_impact_ionization = true;
+        options.m_enable_particle_creation = true;
+        options.m_impact_ionization_model = {1.0e20, 0.0, 0.03};
+        options.m_max_number_particles = 10;
+        test_bands hole_bands(material.materials.at("Si"), uepm::mesh_bz::MeshParticleType::valence);
+        hole_bands.read_phonon_scattering_rates_from_file(rates.path);
+        uepm::hbmc::hbmc_device_simulation simulation(
+            device, bands, uepm::PBMC::load_pbmc_material_model(), config, &hole_bands);
+        simulation.add_electron({0.24, 0.12, 0.0});
+
+        simulation.advance(target_time);
+
+        CHECK(simulation.impact_ionization_events() == 1);
+        REQUIRE(simulation.carriers().size() == 3);
+        std::size_t electrons = 0;
+        std::size_t holes = 0;
+        for (const auto& carrier : simulation.carriers()) {
+            if (carrier.type == uepm::fbmc::particle_type::electron) ++electrons;
+            else ++holes;
+        }
+        CHECK(electrons == 2);
+        CHECK(holes == 1);
+        CHECK(simulation.carriers()[1].snapshot().time_s == target_time);
+        CHECK(simulation.carriers()[2].snapshot().time_s == target_time);
+        CHECK(simulation.carriers()[1].weight == config.device.m_initial_particle_weight);
+        CHECK(simulation.carriers()[2].weight == config.device.m_initial_particle_weight);
+    }
+
+    SUBCASE("Enabling FBMC impact ionization leaves PBMC ionization disabled") {
+        options.m_enable_impact_ionization = true;
+        options.m_enable_particle_creation = false;
+        options.m_impact_ionization_model = {0.0, 1.0, 0.03};
+        auto pbmc_material = uepm::PBMC::load_pbmc_material_model();
+        // This bound becomes non-finite only if the shared FBMC option leaks into PBMC.
+        pbmc_material.m_impact_ionization.m_electron.m_prefactor_s_1 =
+            std::numeric_limits<double>::infinity();
+        uepm::hbmc::hbmc_device_simulation simulation(
+            device, bands, std::move(pbmc_material), config);
+        simulation.add_electron({0.10, 0.12, 0.0});
+
+        simulation.advance(target_time);
+
+        CHECK(simulation.impact_ionization_events() == 0);
+        REQUIRE(simulation.carriers().size() == 1);
+        CHECK_FALSE(simulation.carriers().front().snapshot().full_band);
+    }
+
+    SUBCASE("A restart CSV restores FBMC state and converts particles in the PBMC region") {
+        uepm::fbmc::fbmc_transport_kernel transport(
+            &bands, {.m_max_energy_eV = options.m_max_energy_eV});
+        uepm::fbmc::particle source(0, uepm::fbmc::particle_type::electron, &bands);
+        source.seed_random_generator(1234);
+        transport.initialize_particle(source, options.m_lattice_temperature_K);
+        const auto& state = source.state();
+        const auto restart_path = std::filesystem::temp_directory_path() /
+            ("uepm_hbmc_restart_" + std::to_string(std::random_device{}()) + ".csv");
+        {
+            std::ofstream out(restart_path);
+            out << "type,weight,time_s,x_um,y_um,z_um,kx_per_m,ky_per_m,kz_per_m,band_index\n";
+            for (const double x : {0.2400005, 0.10}) {
+                out << "electron,2.5," << (x > 0.2 ? 1.0e-16 : 1.5e-16) << ',' << x << ",0.12,0,"
+                    << state.m_k_vector.x() << ',' << state.m_k_vector.y() << ',' << state.m_k_vector.z()
+                    << ',' << state.m_band_index << '\n';
+            }
+        }
+        uepm::hbmc::hbmc_device_simulation simulation(
+            device, bands, uepm::PBMC::load_pbmc_material_model(), config);
+
+        const auto loaded = simulation.load_particles_from_state_csv(restart_path);
+        std::error_code remove_error;
+        std::filesystem::remove(restart_path, remove_error);
+
+        CHECK(loaded == 2);
+        CHECK(simulation.time_s() == 0.0);
+        REQUIRE(simulation.carriers().size() == 2);
+        CHECK(simulation.carriers()[0].snapshot().full_band);
+        CHECK_FALSE(simulation.carriers()[1].snapshot().full_band);
+        CHECK(simulation.carriers()[0].snapshot().energy_eV == doctest::Approx(state.m_energy));
+        CHECK(simulation.carriers()[1].snapshot().energy_eV == doctest::Approx(state.m_energy));
+        CHECK(simulation.carriers()[0].weight == 2.5);
+        CHECK(simulation.carriers()[1].weight == 2.5);
+    }
+
+    SUBCASE("An ADMC snapshot CSV is lifted into an HBMC particle state") {
+        const auto restart_path = std::filesystem::temp_directory_path() /
+            ("uepm_hbmc_admc_restart_" + std::to_string(std::random_device{}()) + ".csv");
+        {
+            std::ofstream out(restart_path);
+            out << "particle_index,type,time_s,x_um,y_um,z_um,vx_m_per_s,vy_m_per_s,vz_m_per_s,"
+                   "drift_vx_m_per_s,drift_vy_m_per_s,drift_vz_m_per_s,mobility_m2_per_V_s,"
+                   "diffusion_m2_per_s,lattice_temperature_K,doping_concentration_cm_3,"
+                   "electric_field_x_V_per_m,electric_field_y_V_per_m,electric_field_z_V_per_m,"
+                   "electric_field_norm_V_per_m,electric_field_x_V_per_cm,electric_field_y_V_per_cm,"
+                   "electric_field_z_V_per_cm,electric_field_norm_V_per_cm,weight,signed_charge_C\n";
+            out << "8311,0,1e-16,0.10,0.12,0,100000,0,0,0,0,0,0.1,0.01,300,1e17,"
+                   "0,0,0,0,0,0,0,0,3,-4.806529902e-19\n";
+        }
+        uepm::hbmc::hbmc_device_simulation simulation(
+            device, bands, uepm::PBMC::load_pbmc_material_model(), config);
+
+        const auto loaded = simulation.load_particles_from_state_csv(restart_path);
+        std::error_code remove_error;
+        std::filesystem::remove(restart_path, remove_error);
+
+        CHECK(loaded == 1);
+        CHECK(simulation.time_s() == 0.0);
+        REQUIRE(simulation.carriers().size() == 1);
+        const auto& carrier = simulation.carriers().front();
+        CHECK(carrier.type == uepm::fbmc::particle_type::electron);
+        CHECK(carrier.weight == 3.0);
+        CHECK_FALSE(carrier.snapshot().full_band);
+        CHECK(carrier.snapshot().velocity_m_per_s.x() > 0.0);
+    }
+
+    SUBCASE("A PBMC particle-state CSV restores the exact PBMC transport state") {
+        const auto restart_path = std::filesystem::temp_directory_path() /
+            ("uepm_hbmc_pbmc_restart_" + std::to_string(std::random_device{}()) + ".csv");
+        {
+            std::ofstream out(restart_path);
+            out << "particle_index,type,time_s,x_um,y_um,z_um,local_kx_1_per_m,local_ky_1_per_m,"
+                   "local_kz_1_per_m,vx_m_per_s,vy_m_per_s,vz_m_per_s,energy_eV,gamma_eV,"
+                   "lattice_temperature_K,electric_field_x_V_per_cm,electric_field_y_V_per_cm,"
+                   "electric_field_z_V_per_cm,electric_field_norm_V_per_cm,weight,valley_index,signed_charge_C\n";
+            out << "8311,0,1e-16,0.10,0.12,0,1e8,2e8,3e8,100000,200000,300000,"
+                   "0.04,0.041,300,0,0,0,0,2.5,0,-4.005441585e-19\n";
+        }
+        uepm::hbmc::hbmc_device_simulation simulation(
+            device, bands, uepm::PBMC::load_pbmc_material_model(), config);
+
+        const auto loaded = simulation.load_particles_from_state_csv(restart_path);
+        std::error_code remove_error;
+        std::filesystem::remove(restart_path, remove_error);
+
+        CHECK(loaded == 1);
+        REQUIRE(simulation.carriers().size() == 1);
+        const auto& carrier = simulation.carriers().front();
+        const auto* pbmc = std::get_if<uepm::PBMC::pbmc_particle>(&carrier.transport_state);
+        REQUIRE(pbmc != nullptr);
+        CHECK(pbmc->state().local_k.x() == 1.0e8);
+        CHECK(pbmc->state().local_k.y() == 2.0e8);
+        CHECK(pbmc->state().local_k.z() == 3.0e8);
+        CHECK(pbmc->state().kinetic_energy == 0.04);
+        CHECK(pbmc->state().gamma == 0.041);
+        CHECK(pbmc->state().valley_index == 0);
+        CHECK(carrier.weight == 2.5);
+    }
+}
+
+TEST_CASE("HBMC configuration accepts enabled impact ionization and requires hole rates for pair creation") {
+    uepm::hbmc::hbmc_device_config config;
+    config.fbmc_region = {{0.2, 0.0, 0.0}, {0.3, 0.1, 0.0}};
+    config.device.m_electron_rates_file = "electron_rates.csv";
+    config.device.m_hole_rates_file = "hole_rates.csv";
+    config.device.m_options.m_enable_impact_ionization = true;
+    config.device.m_options.m_enable_particle_creation = true;
+    config.device.m_restart_particles_file = "restart.csv";
+
+    CHECK_NOTHROW(config.validate());
+
+    config.device.m_hole_rates_file.clear();
+    CHECK_THROWS_WITH_AS(config.validate(),
+                         "HBMC impact-ionization pair creation requires fbmc.hole_rates",
+                         std::invalid_argument);
 }

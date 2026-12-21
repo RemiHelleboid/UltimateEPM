@@ -2,6 +2,7 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -16,17 +17,27 @@ void hbmc_device_config::validate() const {
     const auto& options = device.m_options;
     options.validate();
     if (device.m_material_symbol != "Si" ||
-        !device.m_restart_particles_file.empty() ||
-        options.m_enable_impact_ionization || options.m_impurity_scattering_rate_s_1 != 0.0 ||
-        options.m_enable_ramo_current || options.m_current_probe.m_enabled ||
-        !options.m_scheduled_injections.empty() || !options.m_contact_injection_sources.empty()) {
+        options.m_impurity_scattering_rate_s_1 != 0.0 ||
+        options.m_enable_ramo_current || options.m_current_probe.m_enabled) {
         throw std::invalid_argument("HBMC supports silicon phonon transport with collecting contacts and optional Poisson. "
-                                    "Restart, impact ionization, impurity scattering, current probes and explicit injection sources are unsupported.");
+                                    "Impurity scattering and current probes are unsupported.");
     }
     if (device.m_electron_rates_file.empty()) {
         throw std::invalid_argument("HBMC requires fbmc.electron_rates");
     }
-    if ((device.m_initial_holes || !device.m_initial_hole_positions_um.empty()) && device.m_hole_rates_file.empty()) {
+    if (options.m_enable_impact_ionization && options.m_enable_particle_creation &&
+        device.m_hole_rates_file.empty()) {
+        throw std::invalid_argument("HBMC impact-ionization pair creation requires fbmc.hole_rates");
+    }
+    const bool injects_holes = std::ranges::any_of(options.m_scheduled_injections, [](const auto& injection) {
+                                   return injection.m_particle_type == fbmc::particle_type::hole;
+                               }) ||
+                               std::ranges::any_of(options.m_contact_injection_sources, [](const auto& source) {
+                                   return source.m_particle_type == fbmc::particle_type::hole &&
+                                          source.m_particles_per_second > 0.0;
+                               });
+    if ((device.m_initial_holes || !device.m_initial_hole_positions_um.empty() || injects_holes) &&
+        device.m_hole_rates_file.empty()) {
         throw std::invalid_argument("HBMC hole transport requires fbmc.hole_rates");
     }
     const auto& lo = fbmc_region.minimum_um;

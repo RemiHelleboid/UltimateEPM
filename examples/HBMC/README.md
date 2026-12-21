@@ -68,6 +68,15 @@ bash examples/HBMC/pn_reverse_workflow.sh build/pn_reverse_hbmc_reuse \
 ```
 
 The generated `pn_reverse.yaml` contains the contact voltages and hybrid
-region. Check `results/history.csv` for particle counts and
+region. Check `results/history.csv` for particle counts and the cumulative
+model timings, particle-operation counts, and normalized compute time per
+particle operation for PBMC and FBMC, and
 `results/band_transfers.csv` for interface crossings. Open
 `results/mesh/mesh.pvd` and `results/particles/particles.pvd` in ParaView.
+
+HBMC also accepts the shared FBMC injection configuration. A one-shot
+electron or hole can be added with `scheduled_injection` or
+`scheduled_injections`, while `contact_injections` defines continuous
+contact-flux sources. Injected particles automatically start in PBMC or FBMC
+according to the position of `hbmc.fbmc_region`. Self-consistent
+`particles.contact_injection_weight` reservoirs remain available as well.

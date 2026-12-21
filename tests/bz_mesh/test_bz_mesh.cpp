@@ -75,6 +75,30 @@ TEST_CASE("positive-octant storage reports eight physical sign images") {
     CHECK(mesh.physical_sign_images().size() == 8);
 }
 
+TEST_CASE("positive hole energies retain the matching valence-band gradient") {
+    const auto material = make_test_material();
+    MeshBZ     mesh(material);
+    mesh.set_number_threads_mesh_ops(1);
+    mesh.set_domain_mode(uepm::mesh_bz::BZDomainMode::positive_octant);
+    mesh.read_mesh_geometry_from_msh_file(std::string(PROJECT_SRC_DIR) + "/examples/meshes/bz_mesh.msh");
+
+    std::vector<double>  energies(mesh.get_list_vertices().size(), -0.25);
+    std::vector<vector3> gradients(mesh.get_list_vertices().size(), vector3{1.0, -2.0, 3.0});
+    energies.front() = 0.0;
+    mesh.append_band(MeshParticleType::valence, energies, gradients);
+
+    mesh.auto_set_positive_valence_band_energies();
+
+    for (std::size_t i = 0; i < mesh.get_list_vertices().size(); ++i) {
+        const auto& vertex = mesh.get_list_vertices()[i];
+        CHECK(vertex.get_energy_at_band(0) == doctest::Approx(i == 0 ? 0.0 : 0.25));
+        const auto& gradient = vertex.get_energy_gradient_at_band(0);
+        CHECK(gradient.x() == doctest::Approx(-1.0));
+        CHECK(gradient.y() == doctest::Approx(2.0));
+        CHECK(gradient.z() == doctest::Approx(-3.0));
+    }
+}
+
 TEST_CASE("positive-octant points fold into the irreducible wedge by coordinate permutation") {
     const vector3 point{2.0, 3.0, 1.0};
     const vector3 folded = uepm::mesh_bz::fold_positive_octant_to_irreducible_wedge(point);
