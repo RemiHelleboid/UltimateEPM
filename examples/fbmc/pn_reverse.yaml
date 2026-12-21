@@ -1,0 +1,52 @@
+input:
+  device_mesh: pn_2d.msh
+  material: Si
+
+fbmc:
+  bz_mesh: bz_bands.msh
+  bz_domain: full
+  conduction_bands: 2
+  valence_bands: 2
+  electron_rates: electron_rates.csv
+  hole_rates: hole_rates.csv
+  phonon_parameters: fischetti
+  use_constant_field: false
+
+hbmc:
+  # In hybrid runs, use full bands in the strip spanning the junction.
+  fbmc_region: {x_min_um: 0.06, x_max_um: 0.19, y_min_um: 0.0, y_max_um: 0.08}
+
+run:
+  name: reverse_pn_bipolar
+  output_directory: results
+  seed: 1234
+  threads: 2
+
+simulation:
+  temperature_K: 300
+  time_step_s: 1.0e-16
+  final_time_s: 1.0e-13
+  frozen_field_mode: false
+  poisson_frequency: 5
+
+transport:
+  max_energy_eV: 0.5
+  impact_ionization: false
+
+contacts:
+  # Total potentials. The n-side cathode is positive relative to the p-side anode.
+  voltages_V: {cathode: 0.15, anode: 0.0}
+  collecting: {cathode: true, anode: true}
+  ramo_electrode: anode
+
+particles:
+  initialize_from_doping: true
+  initial_weight: 1.0
+  contact_injection_weight: 1.0
+
+geometry_2d:
+  effective_depth_um: 0.1
+
+output:
+  export_time_steps: true
+  export_frequency: 50

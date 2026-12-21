@@ -1,0 +1,13 @@
+quantity,value,unit
+temperature_K,300.0,K
+electric_field_V_per_m,0.0,V/m
+doping_cm_3,0.0,cm^-3
+admc_einstein_D,0.00346417,m^2/s
+admc_measured_D,0.0034749533333333334,m^2/s
+admc_mobility,0.13400007847043383,m^2/(V s)
+pbmc_long_time_D_fit,0.0034964358475729116,m^2/s
+pbmc_apparent_D_at_maximum_lag,0.0034408186366755695,m^2/s
+pbmc_equivalent_mobility,0.13524817717999058,m^2/(V s)
+pbmc_minus_admc,0.931416401992724,%
+pbmc_fit_minimum_lag,2.0,ps
+pbmc_msd_fit_intercept,-2.3575860763146517e-15,m^2

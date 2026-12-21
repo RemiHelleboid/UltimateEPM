@@ -299,7 +299,7 @@ void particle::print_history_summary() const {
     std::size_t            total_events      = m_history.m_total_nb_steps;
     std::size_t            total_real_events = m_history.get_number_of_steps();
     std::size_t            nb_events_type    = m_history.m_scattering_events.size();
-    std::array<double, 10> event_fractions   = {0.0};
+    std::array<double, 11> event_fractions   = {0.0};
     for (std::size_t i = 0; i < nb_events_type; ++i) {
         event_fractions[i] = (total_real_events > 0) ? 100.0 * static_cast<double>(m_history.m_scattering_events[i]) /
                                                            static_cast<double>(total_real_events)

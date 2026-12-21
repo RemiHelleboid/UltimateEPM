@@ -15,11 +15,13 @@ This repository was initially a fork from : [EmpiricalPseudopotential](https://g
 
 ## Features
 
-You can do four types of calculations:
+UltimateEPM supports :
 -  __Band structure over a path of high-symmetry points__ in the Brillouin zone.
 -  __Band structure over all k-points__ of an input mesh of the Brillouin Zone (or a fraction of it).
--  __Density of states__ over the all Brillouin Zone.
--  __Dielectric function__ computation (q-dependent).
+-  __Electronic propreties__ including __density of states, Dielectric function computation (q-dependent)__
+-  __Electron-phonon interaction__ : electron-phonon scattering rates
+-  __Electronic transport__ : Monte Carlo based transport (Full-Band, Parabolic Band, Advection-Diffusion Monte Carlo)
+-  __Self-Consistent Device simulation__ : Particle-based device simulation with Monte Carlo transport and Poisson electrostatics solved together. 
 
 ---
 
@@ -85,8 +87,7 @@ Find more informations on [GMSH Website](https://gmsh.info/).
 
 ## Usage
 
-For the practical electron–phonon kernel, rate reconstruction, and bulk FBMC
-workflow, see [Electron–phonon and FBMC runtime guide](doc/elph_fbmc_runtime.md).
+
 
 ### Band structure plot over a __path of high symmetry points__
 
@@ -154,6 +155,18 @@ This program has an __MPI version__, for the same arguments as previously, the c
 * The parallelization is performed over the bands and the energies.
 
 ---
+
+
+
+### __Full-Band Monte Carlo Workflow__
+
+To run a bulk transport Monte Carlo, the steps are : 
+ 
+* Generation of a BZ mesh : `bz_meshing.epm --mode conduction --level 0 --mesh 0.1 --bz-domain full --nogui -o bz_geometry.msh`
+* Computation of the electronic band structure over the mesh : `BandsOnBZ -f bz_geometry.msh -m Si -c 2 -v 2 -n 10   --bz-domain full -j 8 -w -o bz_bands.msh`
+* Computation of the electron-phonon scattering rates : `elph.epm -f bz_bands.msh -m Si --carrier electron -c 2 -v 0 --phonon-params fischetti --bz-domain full -T 300 -E 0.5 -j 8 -w --rates-only --skip-mesh-vtk --export-rates --rates-out electron_rates.csv`
+* Bulkk Full-Band Monte Carlo run : `fbmc.epm -f bz.msh   -p electron_rates.csv   -m Si  --carrier electron   --phonon-params remi-2026  --impact-ionization-params keldysh   -c 2 -v 0   -N 1000   -j 16   -T 300   -e 2.5   -t 50e-12   --Ex 5.0e5   --seed 1234   -d fbmc_results`
+
 
 ## Performances
 

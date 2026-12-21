@@ -6,14 +6,15 @@
 
 == Responsibility
 
-The FBMC library provides particle representation and single-particle
-full-band Monte Carlo transport based on electronic structure sampled over the
-Brillouin zone.
+The FBMC library provides particle representation, a reusable event-driven
+full-band transport kernel, bulk transport, and carrier transport in a device
+mesh. Electronic states and scattering rates are sampled over the Brillouin
+zone.
 
 == Dependencies
 
-The target publicly depends on `libepp`, `lib_bzmesh`, Eigen, `rapidcsv`,
-`fmt`, Gmsh, and OpenMP.
+The target publicly depends on `libepp`, `lib_bzmesh`, `uepm::mesh`, Eigen,
+`rapidcsv`, `fmt`, Gmsh, and OpenMP.
 
 == Particle State
 
@@ -33,6 +34,32 @@ impact-ionization channel.
 phonon rates are not extrapolated beyond it. A carrier that crosses the
 boundary is discarded while the remaining carriers continue. The run emits a
 warning and records the discarded count and an incomplete-run flag.
+
+== Device Transport
+
+`fbmc_transport_kernel` contains the null-collision flight and scattering
+algorithm shared by device-facing code. `device_fbmc_simulation` owns a bipolar
+carrier ensemble backed by separate electron and hole BZ meshes. It reads the
+local device electric field, converts the historical device field unit from
+V/cm to V/m, and advances real-space positions in the device mesh's micrometre
+coordinates. Flights are split into geometry subsegments so element changes,
+contacts, local fields, and boundaries are handled within a device time step.
+
+Accepted impact-ionization events reduce the primary electron energy and can
+create a numerical electron--hole pair with the primary particle weight. The
+device layer also provides reverse, specular, and diffuse energy-surface
+reflection; scheduled and directed contact-flux injection; weighted contact
+collection; Ramo and probe currents; phenomenological elastic impurity
+scattering; OpenMP ensemble transport; restart and history CSV files; particle
+VTP files; and a YAML-driven `device_fbmc.epm` executable.
+
+The frozen-field mode reads a field stored on the device mesh or uses a constant
+field. The self-consistent mode uses the 2D or 3D linear Poisson solver.
+It deposits the weighted electron and hole populations, adds the mesh doping,
+and updates the transport field at the configured Poisson cadence. A final
+partial batch is advanced using its actual elapsed time. Time-dependent bias,
+automatic built-in voltage offsets, nonlinear Poisson, and circuit feedback
+are outside the current FBMC coupling.
 
 == Impact Ionization
 

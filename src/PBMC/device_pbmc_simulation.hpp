@@ -54,6 +54,8 @@ struct options_device_PBMC {
     double      m_self_scattering_safety_factor        = 1.2;
     std::size_t m_gamma_max_energy_samples             = 1000;
     double      m_time_step                            = 1e-15;      // s
+    bool        m_event_driven_scattering              = false;
+    double      m_geometry_subsegment_time_s           = 1e-16;
     double      m_t_max                                = 1e-9;       // s
     std::size_t m_max_number_particle                  = 100000000;  // Hard limit on nb of particles in the simulation.
     bool        m_particle_creation_activated          = true;
@@ -168,6 +170,14 @@ class device_pbmc_simulation {
     bool                         has_pending_scheduled_particle_injection() const;
     void                         inject_scheduled_particle_if_due();
     void                         validate_time_step_against_scattering_rate() const;
+    void                         initialize_device_scattering();
+    void                         transport_event_driven(double dt);
+    std::optional<std::size_t>   check_particle_boundary(pbmc_particle &particle,
+                                                        const pbmc_transport_kernel &transport,
+                                                        std::minstd_rand &reflection_rng);
+    void                         add_particle_at_time(const mesh::vector3 &position, particle_type type,
+                                                      double weight, double time_s);
+    void                         record_impact_pair(const mesh::vector3 &position, double weight, double time_s);
     static pbmc_transport_config make_transport_config(const options_device_PBMC &options, particle_type carrier_type);
     void                         initialize_thread_transports(int seed_random_generator);
     void                         initialize_contact_flow_tracking();

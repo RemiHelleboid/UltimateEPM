@@ -1,0 +1,48 @@
+input:
+  device_mesh: ../../build/n_device.msh
+  material: Si
+
+fbmc:
+  bz_mesh: ../../build/bzmesh.msh
+  electron_rates: ../../build/phonon_rates.csv
+  phonon_parameters: remi-2026
+  conduction_bands: 2
+  valence_bands: 0
+  bz_domain: full
+  geometry_subsegment_time_s: 1.0e-16
+
+hbmc:
+  fbmc_region: {x_min_um: 0.2, x_max_um: 0.20008, y_min_um: 0.0, y_max_um: 0.1}
+  initial_energy_eV: 0.15
+  initial_direction: {x: 1.0, y: 0.0, z: 0.0}
+
+run:
+  name: hbmc_interface_demo
+  output_directory: ../../build/device_hbmc_output
+  seed: 1234
+  threads: 1
+
+simulation:
+  frozen_field_mode: true
+  temperature_K: 300
+  time_step_s: 1.0e-16
+  final_time_s: 2.0e-15
+
+transport:
+  max_energy_eV: 1.5
+  impact_ionization: false
+  impurity_scattering: false
+  use_constant_field: true
+  constant_Ex_V_per_m: 0.0
+  constant_Ey_V_per_m: 0.0
+  constant_Ez_V_per_m: 0.0
+
+particles:
+  initial_electrons: 1
+  initial_weight: 1.0
+  initial_position: {x_um: 0.19999, y_um: 0.05, z_um: 0.0}
+
+output:
+  export_time_steps: true
+  export_frequency: 1
+  keep_particle_history: true

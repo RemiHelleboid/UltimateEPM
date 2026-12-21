@@ -18,10 +18,30 @@ std::filesystem::path write_contact_config(const std::string& contents) {
 
 }  // namespace
 
+TEST_CASE("PBMC config enables event-driven scattering with a geometry substep") {
+    const auto path = write_contact_config(R"(
+input: {device_mesh: device.msh}
+simulation: {frozen_field_mode: true, geometry_subsegment_time_s: 2.0e-16}
+transport: {scattering_mode: event_driven}
+contacts:
+  voltages_V: {anode: 0.0, cathode: 0.0}
+)");
+    const auto config = uepm::PBMC::load_device_pbmc_config(path);
+    CHECK(config.device_options.m_event_driven_scattering);
+    CHECK(config.device_options.m_geometry_subsegment_time_s == 2.0e-16);
+    CHECK_THROWS_AS(uepm::PBMC::load_device_pbmc_config(path, {"transport.scattering_mode=unknown"}),
+                    std::invalid_argument);
+    CHECK_THROWS_AS(uepm::PBMC::load_device_pbmc_config(path, {"transport.impurity_scattering=true"}),
+                    std::invalid_argument);
+}
+
 TEST_CASE("PBMC config accepts named NMOS contacts and one Ramo electrode") {
     const auto path = write_contact_config(R"(
 input:
   device_mesh: nmos.msh
+fbmc:
+  bz_mesh: bands.msh
+  electron_rates: electron_rates.csv
 geometry_2d:
   effective_depth_um: 0.25
 contacts:
@@ -37,6 +57,8 @@ contacts:
 quench_circuit:
   enabled: false
 output:
+  export_time_steps: true
+  export_frequency: 7
   contact_current_window_s: 2.0e-13
 )");
 
@@ -51,6 +73,8 @@ output:
     CHECK(config.collecting_contacts[0] == "source");
     CHECK(config.collecting_contacts[1] == "drain");
     CHECK(config.device_options.m_contact_current_window_s == doctest::Approx(2.0e-13));
+    CHECK(config.device_options.m_export_time_step);
+    CHECK(config.device_options.m_frequency_export_trajectory == 7);
 }
 
 TEST_CASE("PBMC contact-current window must cover at least one Poisson batch") {

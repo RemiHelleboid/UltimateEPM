@@ -1,0 +1,5 @@
+add_library(lib_HBMC STATIC hbmc_device_config.cpp hbmc_device_simulation.cpp hbmc_device_runner.cpp)
+add_library(uepm::HBMC ALIAS lib_HBMC)
+target_include_directories(lib_HBMC PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(lib_HBMC PUBLIC uepm::PBMC uepm::fbmc)
+target_compile_features(lib_HBMC PUBLIC cxx_std_20)

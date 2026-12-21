@@ -1,0 +1,2 @@
+charge_C,temperature_K,electric_field_V_per_m,impurity_density_cm_3,mean_velocity_x_m_per_s,mean_kinetic_energy_eV,diffusion_x_m2_per_s,diffusion_y_m2_per_s,diffusion_z_m2_per_s,sample_count,impact_ionization_events,impact_ionization_rate_per_carrier_s_1,impact_ionization_drift_velocity_m_per_s,impact_ionization_coefficient_cm_1
+-1.602176634e-19,300,0,0,-5.917513631443694,0.03990197413952965,0.0032474317939284046,0.0032595268025609244,0.003270444565706669,1.0000000000002903e-07,0,0,0,0

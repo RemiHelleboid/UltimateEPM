@@ -225,6 +225,11 @@ void run_self_consistent_device_pbmc_simulation(const self_consistent_device_pbm
     manifest.add("transport", "gamma_max_energy_eV", device_options.m_max_energy_eV);
     manifest.add("transport", "gamma_safety_factor", device_options.m_self_scattering_safety_factor);
     manifest.add("transport", "gamma_energy_samples", device_options.m_gamma_max_energy_samples);
+    manifest.add("transport", "scattering_mode",
+                 std::string(device_options.m_event_driven_scattering ? "event_driven" : "fixed_step"));
+    if (device_options.m_event_driven_scattering) {
+        manifest.add("simulation", "geometry_subsegment_time_s", device_options.m_geometry_subsegment_time_s);
+    }
 
     manifest.add("self_consistent", "poisson_frequency", common_options.m_poisson_frequency);
     manifest.add("self_consistent", "frozen_field_mode", common_options.m_frozen_field_mode);

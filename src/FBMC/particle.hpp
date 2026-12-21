@@ -62,8 +62,8 @@ struct particle_history {
     std::vector<double>  m_energies;
     std::vector<double>  m_gammas;
 
-    // 8 phonon branches + impact ionization + self-scattering
-    std::array<std::size_t, 10> m_scattering_events = {0};
+    // 8 phonon branches + impact ionization + self-scattering + elastic impurity scattering
+    std::array<std::size_t, 11> m_scattering_events = {0};
     std::vector<double>         m_band_occupations;
 
     particle_history() : m_index_particle(0) {}

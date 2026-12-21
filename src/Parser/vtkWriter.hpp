@@ -12,7 +12,9 @@
 #pragma once
 
 #include <fstream>
+#include <filesystem>
 #include <iostream>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -29,6 +31,23 @@ void write_vtk_data(std::ofstream& file, const mesh::mesh& MyMesh);
 void export_as_vtk(const mesh::mesh& mesh, const std::string& filename);
 
 void export_as_vtu(const mesh::mesh& mesh, const std::string& filename);
+
+struct device_cell_diagnostics {
+    double average_energy_eV = 0.0;
+    double average_speed_m_per_s = 0.0;
+    mesh::vector3 current_density_A_per_m2{};
+    mesh::vector3 electric_field_V_per_cm{};
+};
+
+void export_as_vtu(const mesh::mesh& mesh, const std::string& filename,
+                   std::span<const device_cell_diagnostics> diagnostics);
+
+struct vtk_time_series_record {
+    double m_time_s;
+    std::string m_filename;
+};
+
+void write_vtk_time_collection(const std::filesystem::path& filename, std::vector<vtk_time_series_record> records);
 
 }  // namespace file
 

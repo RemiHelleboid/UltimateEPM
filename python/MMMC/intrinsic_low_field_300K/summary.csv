@@ -1,0 +1,11 @@
+quantity,value,unit
+temperature,300.0,K
+doping,0.0,cm^-3
+maximum_field,1000.0,V/cm
+mobility_fit_maximum_field,300.0,V/cm
+admc_low_field_mobility,1340.0,cm^2/(V s)
+pbmc_zero_intercept_mobility_fit,1344.0297490755493,cm^2/(V s)
+admc_einstein_diffusion,0.003464167971382362,m^2/s
+pbmc_einstein_D_from_fitted_mobility,0.0034745856786064107,m^2/s
+pbmc_mean_measured_D_parallel,0.0033439308609643005,m^2/s
+pbmc_mean_measured_D_transverse,0.0034065030422031654,m^2/s

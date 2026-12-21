@@ -21,6 +21,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <atomic>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -32,6 +34,8 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+#include "device_free_flight.hpp"
 
 #include "physical_constants.hpp"
 #include "unit_conversion.hpp"
@@ -290,6 +294,17 @@ particle_type parse_particle_type_field(const std::string &value) {
 }
 
 void options_device_PBMC::validate() const {
+    if (m_event_driven_scattering) {
+        if (!(m_geometry_subsegment_time_s > 0.0) || !std::isfinite(m_geometry_subsegment_time_s) ||
+            !(m_time_step > 0.0) || !std::isfinite(m_time_step) ||
+            !(m_max_energy_eV > 0.0) || !std::isfinite(m_max_energy_eV) ||
+            !(m_self_scattering_safety_factor >= 1.0) || !std::isfinite(m_self_scattering_safety_factor)) {
+            throw std::invalid_argument("Event-driven PBMC requires finite positive time steps and max_energy_eV, and gamma_safety_factor >= 1");
+        }
+        if (m_enable_impurity_scattering) {
+            throw std::invalid_argument("Event-driven PBMC requires transport.impurity_scattering: false because its device rate bound does not cover local impurities");
+        }
+    }
     if (m_time_step <= 0.0) {
         throw std::invalid_argument("--dt must be positive.");
     }
@@ -519,6 +534,30 @@ void device_pbmc_simulation::validate_time_step_against_scattering_rate() const 
     }
 }
 
+void device_pbmc_simulation::initialize_device_scattering() {
+    if (m_simulation_options.m_event_driven_scattering) m_simulation_options.validate();
+    m_electron_transport.initialize();
+    m_hole_transport.initialize();
+    if (!m_simulation_options.m_event_driven_scattering) {
+        validate_time_step_against_scattering_rate();
+        return;
+    }
+    double max_temperature_K = m_simulation_options.m_lattice_temperature;
+    for (const auto& vertex : m_device.get_p_mesh()->get_list_vertices()) {
+        max_temperature_K = std::max(max_temperature_K, vertex.get_temperature());
+    }
+    for (auto* kernel : {&m_electron_transport, &m_hole_transport}) {
+        double bound = 0.0;
+        // The phonon and impact rates are nondecreasing in energy and
+        // temperature. Use the highest mesh temperature for the device bound.
+        for (std::size_t band = 0; band < kernel->valleys().size(); ++band) {
+            bound = std::max(bound, kernel->total_scattering_rate_for_energy(
+                                        band, m_simulation_options.m_max_energy_eV, max_temperature_K));
+        }
+        kernel->ensure_gamma_max_covers(bound);
+    }
+}
+
 void device_pbmc_simulation::inject_scheduled_particle_if_due() {
     if (!has_pending_scheduled_particle_injection()) {
         return;
@@ -569,9 +608,7 @@ device_pbmc_simulation::device_pbmc_simulation(const device::device      &simula
       m_simulation_options(simulation_option),
       m_boundary_reflection_rng(static_cast<unsigned int>(seed_random_generator + 2)) {
     m_simulation_history.m_initial_seed_rng = seed_random_generator;
-    m_electron_transport.initialize();
-    m_hole_transport.initialize();
-    validate_time_step_against_scattering_rate();
+    initialize_device_scattering();
     initialize_thread_transports(seed_random_generator);
     initialize_scheduled_particle_injection();
     initialize_contact_flow_tracking();
@@ -593,9 +630,7 @@ device_pbmc_simulation::device_pbmc_simulation(const device::device      &device
       m_dimension(m_device.get_dimension()),
       m_simulation_options(simulation_option),
       m_boundary_reflection_rng(static_cast<unsigned int>(seed_random_generator + 2)) {
-    m_electron_transport.initialize();
-    m_hole_transport.initialize();
-    validate_time_step_against_scattering_rate();
+    initialize_device_scattering();
     initialize_thread_transports(seed_random_generator);
     m_simulation_history.m_initial_seed_rng = seed_random_generator;
     initialize_contact_flow_tracking();
@@ -750,6 +785,11 @@ std::vector<double> device_pbmc_simulation::cumulative_net_contact_charges_C() c
 void device_pbmc_simulation::add_particle_at_position(const mesh::vector3 &location,
                                                       particle_type        type_of_particle,
                                                       double               weight) {
+    add_particle_at_time(location, type_of_particle, weight, m_state.m_time_s);
+}
+
+void device_pbmc_simulation::add_particle_at_time(const mesh::vector3 &location,
+                                                 particle_type type_of_particle, double weight, double time_s) {
     mesh::vector3 particle_location = location;
     if (m_dimension == 2) {
         particle_location.set_z(0.0);
@@ -766,6 +806,7 @@ void device_pbmc_simulation::add_particle_at_position(const mesh::vector3 &locat
     }
     const std::size_t idx_particle = m_state.m_counter_particles_created++;
     particle_state    initial_state{};
+    initial_state.time              = time_s;
     initial_state.position          = particle_location;
     initial_state.previous_position = particle_location;
     if (type_of_particle == particle_type::electron) {
@@ -1084,7 +1125,10 @@ void device_pbmc_simulation::transport_particles_one_time_step() {
     reset_step_contact_flow();
     inject_scheduled_particle_if_due();
     const double                             dt = m_simulation_options.m_time_step;
-    std::vector<impact_ionization_pair_seed> impact_pair_seeds;
+    if (m_simulation_options.m_event_driven_scattering) {
+        transport_event_driven(dt);
+        return;
+    }
     const auto                               number_particles = static_cast<std::int64_t>(m_list_particles.size());
 
 #pragma omp parallel for if (m_simulation_options.m_nb_threads > 1) num_threads(m_simulation_options.m_nb_threads)
@@ -1124,30 +1168,26 @@ void device_pbmc_simulation::transport_particles_one_time_step() {
     for (std::size_t particle_index = 0; particle_index < m_scattering_events_scratch.size(); ++particle_index) {
         auto &particle = *m_list_particles[particle_index];
         if (m_scattering_events_scratch[particle_index] == scattering_event::impact_ionization) {
-            m_simulation_history.m_last_impact_ionization_position = particle.state().position;
-            m_simulation_history.m_impact_ionization_positions.push_back(particle.state().position);
-            bool enable_part_creation = m_simulation_options.m_particle_creation_activated &&
-                                        m_simulation_options.m_scheduled_particle_injection.m_done;
-            if (enable_part_creation) {
-                const std::size_t queued_particles = 2 * impact_pair_seeds.size();
-
-                if (m_list_particles.size() + queued_particles + 2 <= m_simulation_options.m_max_number_particle) {
-                    impact_pair_seeds.push_back(impact_ionization_pair_seed{.position = particle.state().position,
-                                                                            .weight   = particle.weight()});
-                }
-            }
+            record_impact_pair(particle.state().position, particle.weight(), m_state.m_time_s + dt);
         }
     }
 
-    for (const auto &seed : impact_pair_seeds) {
-        add_particle_at_position(seed.position, particle_type::electron, seed.weight);
-        add_particle_at_position(seed.position, particle_type::hole, seed.weight);
-    }
-
-    if (!impact_pair_seeds.empty()) {
+    if (m_list_particles.size() > m_scattering_events_scratch.size()) {
         flatten_particle_positions_for_2d();
         update_element_and_check_boundary();
         remove_collected_particles();
+    }
+}
+
+void device_pbmc_simulation::record_impact_pair(const mesh::vector3 &position, double weight, double time_s) {
+    m_simulation_history.m_last_impact_ionization_position = position;
+    m_simulation_history.m_impact_ionization_positions.push_back(position);
+    if (m_simulation_options.m_particle_creation_activated &&
+        (m_simulation_options.m_scheduled_particle_injection.m_done ||
+         (m_simulation_options.m_event_driven_scattering && !m_simulation_options.m_enable_scheduled_particle_injection)) &&
+        m_list_particles.size() + 2 <= m_simulation_options.m_max_number_particle) {
+        add_particle_at_time(position, particle_type::electron, weight, time_s);
+        add_particle_at_time(position, particle_type::hole, weight, time_s);
     }
 }
 
@@ -1222,52 +1262,131 @@ void reflect_particle_to_previous_position(pbmc_particle                  &parti
                                                            dimension);
 }
 
-void device_pbmc_simulation::update_element_and_check_boundary() {
+std::optional<std::size_t> device_pbmc_simulation::check_particle_boundary(
+    pbmc_particle &particle, const pbmc_transport_kernel &transport, std::minstd_rand &reflection_rng) {
     const bool is_2d = m_dimension == 2;
-    for (auto &p_particle : m_list_particles) {
-        auto                &particle    = *p_particle;
-        const mesh::element *old_element = particle.get_containing_element();
-        if (old_element == nullptr) {
-            particle.set_crossed_contact(true);
-            continue;
-        }
-        mesh::vector3 current_position = particle.state().position;
-        if (is_2d) {
-            current_position.to_2d_inplace();
-        }
-        if (old_element->is_location_inside_element(current_position)) {
-            continue;
-        }
-        mesh::vector3 previous_position = particle.state().previous_position;
-        if (is_2d) {
-            previous_position.to_2d_inplace();
-        }
-        if (const auto crossing = m_device.find_first_contact_crossing(previous_position, current_position);
-            crossing.has_value()) {
-            record_contact_collection(particle, crossing->contact_index);
-            particle.set_crossed_contact(true);
-            continue;
-        }
-        auto *new_element = m_device.find_element_at_location(current_position);
-        if (new_element == nullptr) {
-            reflect_particle_to_previous_position(particle,
-                                                  m_simulation_options.m_boundary_reflection_model,
-                                                  *old_element,
-                                                  m_dimension,
-                                                  transport_for(particle.type()),
-                                                  m_boundary_reflection_rng);
-            continue;
-        }
-        if (m_device.get_material_name_at_element(new_element) != "Silicon") {
-            reflect_particle_to_previous_position(particle,
-                                                  m_simulation_options.m_boundary_reflection_model,
-                                                  *old_element,
-                                                  m_dimension,
-                                                  transport_for(particle.type()),
-                                                  m_boundary_reflection_rng);
-            continue;
-        }
+    const auto* old_element = particle.get_containing_element();
+    if (old_element == nullptr) {
+        particle.set_crossed_contact(true);
+        return std::nullopt;
+    }
+    auto current_position = particle.state().position;
+    auto previous_position = particle.state().previous_position;
+    if (is_2d) {
+        current_position.to_2d_inplace();
+        previous_position.to_2d_inplace();
+    }
+    if (old_element->is_location_inside_element(current_position)) return std::nullopt;
+    if (const auto crossing = m_device.find_first_contact_crossing(previous_position, current_position)) {
+        particle.set_crossed_contact(true);
+        return crossing->contact_index;
+    }
+    auto* new_element = m_device.find_element_at_location(current_position);
+    if (new_element != nullptr && m_device.get_material_name_at_element(new_element) == "Silicon") {
         particle.set_containing_element(new_element);
+    } else {
+        reflect_particle_to_previous_position(particle, m_simulation_options.m_boundary_reflection_model,
+                                              *old_element, m_dimension, transport, reflection_rng);
+    }
+    return std::nullopt;
+}
+
+void device_pbmc_simulation::transport_event_driven(double dt) {
+    struct particle_events {
+        std::optional<std::size_t> contact;
+        std::vector<mesh::vector3> impact_positions;
+    };
+    const auto count = m_list_particles.size();
+    std::vector<particle_events> events(count);
+    std::atomic<bool> abort_requested{false};
+    std::exception_ptr failure;
+
+#pragma omp parallel for if (m_simulation_options.m_nb_threads > 1) num_threads(m_simulation_options.m_nb_threads)
+    for (std::size_t i = 0; i < count; ++i) {
+        if (abort_requested.load(std::memory_order_relaxed)) continue;
+        try {
+            auto& particle = *m_list_particles[i];
+            auto& state = particle.state();
+            auto& transport = transport_for(particle.type(), static_cast<std::size_t>(omp_get_thread_num()));
+            std::minstd_rand reflection_rng;
+            if (m_simulation_options.m_boundary_reflection_model == mesh::boundary_reflection_model::diffuse) {
+                reflection_rng.seed(static_cast<std::minstd_rand::result_type>(transport.uniform01() * reflection_rng.max()));
+            }
+            if (particle.get_containing_element() == nullptr) {
+                particle.set_crossed_contact(true);
+                continue;
+            }
+            const auto check_energy = [&] {
+                if (!std::isfinite(state.kinetic_energy) || state.kinetic_energy < 0.0 ||
+                    state.kinetic_energy > m_simulation_options.m_max_energy_eV) {
+                    throw std::runtime_error(fmt::format(
+                        "Event-driven PBMC carrier {} has energy {:.6g} eV outside transport.max_energy_eV = {:.6g} eV",
+                        particle.index(), state.kinetic_energy, m_simulation_options.m_max_energy_eV));
+                }
+            };
+            const auto collide = [&] {
+                const double bound = transport.gamma_max();
+                const double rate = transport.total_scattering_rate(particle);
+                if (!std::isfinite(rate) || rate < 0.0 || rate > bound * (1.0 + 1.0e-12)) {
+                    throw std::runtime_error("Event-driven PBMC scattering rate exceeds its bound or is invalid");
+                }
+                if (transport.uniform01() * bound < rate) {
+                    const auto channel = transport.select_scattering_channel(particle);
+                    if (transport.apply_scattering_channel(particle, channel) == scattering_event::impact_ionization) {
+                        events[i].impact_positions.push_back(state.position);
+                    }
+                    check_energy();
+                }
+            };
+            const auto drift = [&](double segment_s) {
+                state.previous_position = state.position;
+                transport.drift_particle(particle, state.electric_field * 100.0, segment_s);
+                check_energy();
+                if (m_dimension == 2) state.position.to_2d_inplace();
+                events[i].contact = check_particle_boundary(particle, transport, reflection_rng);
+                if (state.m_crossed_contact) return false;
+                particle.set_data_from_device(m_dimension, false);
+                return true;
+            };
+            state.time = m_state.m_time_s;
+            particle.set_data_from_device(m_dimension, false);
+            check_energy();
+            if (common::advance_device_free_flights(dt, m_simulation_options.m_geometry_subsegment_time_s,
+                                                    [&] { return transport.gamma_max() > 0.0
+                                                                     ? transport.sample_free_flight_time()
+                                                                     : std::numeric_limits<double>::infinity(); },
+                                                    drift, collide)) {
+                state.time = m_state.m_time_s + dt;
+            }
+            if (m_simulation_options.m_keep_particles_history) particle.record_state();
+        } catch (...) {
+            abort_requested.store(true, std::memory_order_relaxed);
+#pragma omp critical(pbmc_device_flight_exception)
+            {
+                if (!failure) failure = std::current_exception();
+            }
+        }
+    }
+    if (failure) std::rethrow_exception(failure);
+
+    std::vector<impact_ionization_pair_seed> impact_seeds;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& particle = *m_list_particles[i];
+        if (events[i].contact) record_contact_collection(particle, *events[i].contact);
+        for (const auto& position : events[i].impact_positions) {
+            impact_seeds.push_back({position, particle.weight()});
+        }
+    }
+    remove_collected_particles();
+    for (const auto& seed : impact_seeds) {
+        record_impact_pair(seed.position, seed.weight, m_state.m_time_s + dt);
+    }
+}
+
+void device_pbmc_simulation::update_element_and_check_boundary() {
+    for (auto &particle : m_list_particles) {
+        const auto contact = check_particle_boundary(*particle, transport_for(particle->type()), m_boundary_reflection_rng);
+        if (contact) record_contact_collection(*particle, *contact);
     }
 }
 

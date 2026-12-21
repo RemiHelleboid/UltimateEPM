@@ -33,6 +33,7 @@ YAML::Node make_default_config() {
 
     config["simulation"]["final_time_s"]           = 100.0e-12;
     config["simulation"]["time_step_s"]            = 5.0e-16;
+    config["simulation"]["geometry_subsegment_time_s"] = 1.0e-16;
     config["simulation"]["temperature_K"]          = 300.0;
     config["simulation"]["max_particles"]          = 1000000000;
     config["simulation"]["poisson_frequency"]      = 5;
@@ -42,6 +43,7 @@ YAML::Node make_default_config() {
     config["transport"]["max_energy_eV"]       = 1.0;
     config["transport"]["gamma_safety_factor"] = 1.2;
     config["transport"]["gamma_samples"]       = 1000;
+    config["transport"]["scattering_mode"]     = "fixed_step";
     config["transport"]["impact_ionization"]   = true;
     config["transport"]["particle_creation"]   = true;
     config["transport"]["impurity_scattering"] = false;
@@ -141,6 +143,12 @@ void merge_config(YAML::Node target, const YAML::Node& source, const std::string
     for (const auto& entry : source) {
         const std::string key       = entry.first.as<std::string>();
         const std::string full_path = path.empty() ? key : path + "." + key;
+        if (full_path == "fbmc") {
+            if (!entry.second.IsMap()) {
+                throw std::invalid_argument("Configuration section 'fbmc' must be a mapping.");
+            }
+            continue;
+        }
         if (path == "contacts.voltages_V" || path == "contacts.collecting") {
             if (!entry.second.IsScalar()) {
                 throw std::invalid_argument(fmt::format("Configuration value '{}' must be a scalar.", full_path));
@@ -415,6 +423,7 @@ self_consistent_device_pbmc_run_config load_device_pbmc_config(const std::filesy
     auto& device                                  = result.device_options;
     device.m_t_max                                = value_at<double>(config, "simulation", "final_time_s");
     device.m_time_step                            = value_at<double>(config, "simulation", "time_step_s");
+    device.m_geometry_subsegment_time_s           = value_at<double>(config, "simulation", "geometry_subsegment_time_s");
     device.m_lattice_temperature                  = value_at<double>(config, "simulation", "temperature_K");
     device.m_max_number_particle                  = value_at<std::size_t>(config, "simulation", "max_particles");
     device.m_stop_simu_when_no_electron_remaining = value_at<bool>(config, "simulation", "stop_when_no_electrons");
@@ -422,6 +431,11 @@ self_consistent_device_pbmc_run_config load_device_pbmc_config(const std::filesy
     device.m_max_energy_eV                        = value_at<double>(config, "transport", "max_energy_eV");
     device.m_self_scattering_safety_factor        = value_at<double>(config, "transport", "gamma_safety_factor");
     device.m_gamma_max_energy_samples             = value_at<std::size_t>(config, "transport", "gamma_samples");
+    const auto scattering_mode = value_at<std::string>(config, "transport", "scattering_mode");
+    if (scattering_mode != "fixed_step" && scattering_mode != "event_driven") {
+        throw std::invalid_argument("transport.scattering_mode must be fixed_step or event_driven");
+    }
+    device.m_event_driven_scattering = scattering_mode == "event_driven";
     device.m_activate_impact_ionization           = value_at<bool>(config, "transport", "impact_ionization");
     device.m_particle_creation_activated          = value_at<bool>(config, "transport", "particle_creation");
     device.m_enable_impurity_scattering           = value_at<bool>(config, "transport", "impurity_scattering");

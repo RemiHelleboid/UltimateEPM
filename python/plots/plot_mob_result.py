@@ -12,7 +12,6 @@ NUM = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
 
 def parse_mobility_file(path: Path):
     """
-    Parse a file written by your C++ snippet.
     Returns a dict with:
       label, file, nb_vtx, nb_cb, nb_vb, material, band_gap_eV, energy_range_eV,
       T_K, Ef_eV, mu_tensor_cm2 (3x3), mu_iso_cm2

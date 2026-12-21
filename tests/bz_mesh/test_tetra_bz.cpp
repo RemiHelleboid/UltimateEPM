@@ -6,7 +6,7 @@
  *  - Tetra constructor computes/stores m_signed_volume (or otherwise makes it available
  *    so compute_gradient_scalar_field can divide by 6*volume).
  *  - Vertex has a constructor taking (index, position) or adjust the factory below.
- *  - vector3 has a (x,y,z) constructor and x(), y(), z() getters (as used in your code).
+ *  - vector3 has a (x,y,z) constructor and x(), y(), z() getters 
  */
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN

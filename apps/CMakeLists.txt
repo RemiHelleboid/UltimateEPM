@@ -31,6 +31,10 @@ add_executable(fbmc.epm fbmc.cpp)
 target_link_libraries(fbmc.epm PRIVATE libepp lib_bzmesh lib_fbmc)
 target_compile_features(fbmc.epm PRIVATE cxx_std_20)
 
+add_executable(device_fbmc.epm fbmc_device.cpp)
+target_link_libraries(device_fbmc.epm PRIVATE lib_fbmc libfile)
+target_compile_features(device_fbmc.epm PRIVATE cxx_std_20)
+
 add_executable(pbmc.epm pbmc_bulk.cpp)
 target_link_libraries(pbmc.epm PRIVATE libepp lib_PBMC)
 target_compile_features(pbmc.epm PRIVATE cxx_std_20)
@@ -54,6 +58,9 @@ target_compile_features(admc_bulk.epm PRIVATE cxx_std_20)
 add_executable(device_mmmc.epm mmmc_device.cpp)
 target_link_libraries(device_mmmc.epm PRIVATE uepm::MMMC fmt::fmt)
 target_compile_features(device_mmmc.epm PRIVATE cxx_std_20)
+
+add_executable(device_hbmc.epm hbmc_device.cpp)
+target_link_libraries(device_hbmc.epm PRIVATE uepm::HBMC)
 
 add_executable(impact_io.epm impact_io.cpp)
 target_link_libraries(impact_io.epm PRIVATE libepp lib_bzmesh)

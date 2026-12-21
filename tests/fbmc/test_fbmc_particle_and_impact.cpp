@@ -4,10 +4,18 @@
 #include <cmath>
 #include <limits>
 #include <random>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 
 #include "keldysh_impactio.hpp"
 #include "particle.hpp"
 #include "single_part_fbmc.hpp"
+#include "device_fbmc_simulation.hpp"
+#include "fbmc_transport_kernel.hpp"
+#include "fbmc_device_runner.hpp"
+#include "msh_file.hpp"
+#include "vtkWriter.hpp"
 
 TEST_CASE("Keldysh impact ionization is zero below threshold and follows the excess-energy law") {
     const uepm::fbmc::KeldyshImpactIonization model(2.0e11, 2.0, 1.5);
@@ -144,4 +152,338 @@ TEST_CASE("FBMC bulk impact-ionization statistics are safe without samples") {
     CHECK(stats.average_drift_velocity_m_per_s() == doctest::Approx(0.0));
     CHECK(stats.ionization_coefficient_cm_1() == doctest::Approx(0.0));
     CHECK(stats.endpoint_displacement_coefficient_cm_1() == doctest::Approx(0.0));
+}
+
+TEST_CASE("FBMC transport configuration validates device-safe null-collision parameters") {
+    uepm::fbmc::fbmc_transport_config config;
+    CHECK_NOTHROW(config.validate());
+
+    config.m_self_scattering_safety_factor = 0.99;
+    CHECK_THROWS_AS(config.validate(), std::invalid_argument);
+
+    config = {};
+    config.m_particle_type = uepm::fbmc::particle_type::hole;
+    config.m_enable_impact_ionization = true;
+    CHECK_NOTHROW(config.validate());
+
+    config = {};
+    config.m_impurity_scattering_rate_s_1 = -1.0;
+    CHECK_THROWS_AS(config.validate(), std::invalid_argument);
+}
+
+TEST_CASE("FBMC device options validate time, field units, and implemented boundary models") {
+    uepm::fbmc::options_device_FBMC options;
+    CHECK_NOTHROW(options.validate());
+
+    options.m_time_step_s = 0.0;
+    CHECK_THROWS_AS(options.validate(), std::invalid_argument);
+
+    options = {};
+    options.m_device_field_to_V_per_m = 0.0;
+    CHECK_THROWS_AS(options.validate(), std::invalid_argument);
+
+    options = {};
+    options.m_boundary_reflection_model = uepm::mesh::boundary_reflection_model::specular;
+    CHECK_NOTHROW(options.validate());
+
+    options.m_maximum_geometry_subsegment_time_s = 0.0;
+    CHECK_THROWS_AS(options.validate(), std::invalid_argument);
+}
+
+TEST_CASE("FBMC device YAML template round trips through the frozen-field runner configuration") {
+    const auto filename = std::filesystem::temp_directory_path() / "uepm_fbmc_device_config_test.yaml";
+    uepm::fbmc::write_basic_fbmc_device_config(filename);
+    const auto config = uepm::fbmc::load_fbmc_device_config(filename);
+
+    CHECK(config.m_material_symbol == "Si");
+    CHECK(config.m_options.m_boundary_reflection_model == uepm::mesh::boundary_reflection_model::specular);
+    CHECK(config.m_options.m_enable_impact_ionization);
+    CHECK(config.m_options.m_maximum_geometry_subsegment_time_s == doctest::Approx(1.0e-16));
+    CHECK(config.m_collecting_contacts.size() == 2);
+    CHECK(config.m_initial_electrons == 1);
+    CHECK(config.m_export_frequency == 1000);
+    CHECK(config.m_export_time_steps);
+
+    std::filesystem::remove(filename);
+}
+
+TEST_CASE("FBMC reads shared PBMC-style keys and retains legacy export frequency") {
+    const auto filename = std::filesystem::temp_directory_path() / "uepm_fbmc_device_shared_config_test.yaml";
+    {
+        std::ofstream out(filename);
+        out << R"(input: {device_mesh: device.msh}
+fbmc: {bz_mesh: bands.msh}
+run: {export_frequency: 25}
+contacts:
+  collecting: {anode: true, cathode: false}
+particles:
+  initial_electrons: 3
+  initial_position: {x_um: 0.25}
+  contact_injection_distribution: maxwellian
+contact_injections:
+  - {contact: anode, particles_per_second: 2.0e12}
+geometry_2d: {effective_depth_um: 2.5}
+scheduled_injection:
+  enabled: true
+  time_s: 1e-15
+  position: {x_um: 0.5}
+  type: h
+output: {export_time_steps: false, export_frequency: 1, keep_particle_history: true}
+)";
+    }
+    const auto config = uepm::fbmc::load_fbmc_device_config(filename);
+    CHECK(config.m_export_frequency == 1);
+    CHECK_FALSE(config.m_export_time_steps);
+    CHECK(config.m_options.m_keep_particle_history);
+    CHECK(config.m_collecting_contacts == std::vector<std::string>{"anode"});
+    CHECK(config.m_initial_electrons == 3);
+    CHECK(config.m_initial_position_um.x() == 0.25);
+    CHECK(config.m_options.m_contact_injection_distribution == uepm::fbmc::contact_injection_distribution::maxwellian);
+    REQUIRE(config.m_options.m_contact_injection_sources.size() == 1);
+    CHECK(config.m_options.m_contact_injection_sources.front().m_contact_name == "anode");
+    CHECK(config.m_effective_depth_um == 2.5);
+    REQUIRE(config.m_options.m_scheduled_injections.size() == 1);
+    CHECK(config.m_options.m_scheduled_injections.front().m_particle_type == uepm::fbmc::particle_type::hole);
+
+    {
+        std::ofstream out(filename);
+        out << "input: {device_mesh: device.msh, bz_mesh: bands.msh}\nrun: {export_frequency: 25}\n";
+    }
+    CHECK(uepm::fbmc::load_fbmc_device_config(filename).m_export_frequency == 25);
+    std::filesystem::remove(filename);
+}
+
+TEST_CASE("FBMC exports mesh diagnostics and VTK metadata even with an empty particle ensemble") {
+    uepm::file::msh_file input(std::string(PROJECT_SRC_DIR) + "/examples/PBMC/PN/pn_2d.msh");
+    input.read_mesh();
+    const uepm::device::device device(input.get_p_mesh());
+    uepm::mesh_bz::ElectronPhonon bands(uepm::pseudopotential::epm_material{});
+    bands.set_particle_type(uepm::mesh_bz::MeshParticleType::conduction);
+    uepm::fbmc::options_device_FBMC options;
+    options.m_impurity_scattering_rate_s_1 = 1.0e12;
+    options.m_use_constant_electric_field = true;
+    options.m_constant_electric_field_V_per_m = {1500.0, 0.0, 0.0};
+    const uepm::fbmc::device_fbmc_simulation simulation(device, &bands, options);
+    const auto base = std::filesystem::temp_directory_path() / "uepm_fbmc_snapshot_test";
+    auto vtp = base;
+    auto vtu = base;
+    auto pvd = base;
+    vtp.replace_extension(".vtp");
+    vtu.replace_extension(".vtu");
+    pvd.replace_extension(".pvd");
+
+    simulation.export_particles_vtp(vtp);
+    simulation.export_mesh_vtu(vtu, 2.5);
+    uepm::file::write_vtk_time_collection(pvd, {{2.0e-15, "second.vtp"}, {1.0e-15, "first.vtp"}});
+
+    const auto read_file = [](const auto& path) {
+        std::ifstream input_file(path);
+        std::ostringstream contents;
+        contents << input_file.rdbuf();
+        return contents.str();
+    };
+    const auto particles = read_file(vtp);
+    CHECK(particles.find("NumberOfPoints=\"0\"") != std::string::npos);
+    CHECK(particles.find("GlobalIds=\"particle_index\"") != std::string::npos);
+    CHECK(particles.find("Name=\"velocity_m_per_s\"") != std::string::npos);
+    CHECK(particles.find("Name=\"band_index\"") != std::string::npos);
+    const auto mesh = read_file(vtu);
+    CHECK(mesh.find("Name=\"particle_local_current_density_A_per_m2\"") != std::string::npos);
+    CHECK(mesh.find("Name=\"electric_field_V_per_cm\" NumberOfComponents=\"3\" format=\"ascii\">\n15 0 0") !=
+          std::string::npos);
+    const auto series = read_file(pvd);
+    CHECK(series.find("file=\"first.vtp\"") < series.find("file=\"second.vtp\""));
+    CHECK(series.find("file=\"second.vtp\"") != std::string::npos);
+
+    std::filesystem::remove(vtp);
+    std::filesystem::remove(vtu);
+    std::filesystem::remove(pvd);
+}
+
+TEST_CASE("FBMC Poisson reproduces electrode fields and updates them after mobile charge deposition") {
+    const auto verify = [](const std::string& path, bool is_2d, const std::string& low, const std::string& high) {
+        uepm::file::msh_file input(std::string(PROJECT_SRC_DIR) + path);
+        input.read_mesh();
+        auto& mesh = *input.get_p_mesh();
+        uepm::physics::material_database materials;
+        materials.add({.name = is_2d ? "Silicon" : "bulk", .symbol = "Si", .static_relative_permittivity = 11.7});
+        uepm::fbmc::fbmc_poisson_config config;
+        config.contact_voltages_V = {{low, 0.0}, {high, 1.0}};
+        config.ramo_electrode = high;
+        config.frequency = 2;
+        config.effective_depth_um = 2.0;
+        uepm::fbmc::fbmc_device_poisson poisson(mesh, materials, config);
+        const uepm::mesh::vector3 probe = is_2d ? uepm::mesh::vector3{0.24, 0.12, 0.0}
+                                                : uepm::mesh::vector3{0.47, 0.49, 0.51};
+        auto* element = mesh.find_element_at_location(probe);
+        REQUIRE(element != nullptr);
+        poisson.accumulate({}, 1.0e-15);
+        poisson.update_if_due(true);
+        const auto initial = element->interpolate_electric_field_at_location(probe);
+        CHECK((is_2d ? initial.x() : initial.z()) == doctest::Approx(is_2d ? -2.0e4 : -1.0e4).epsilon(1.0e-6));
+        const auto potential = element->interpolate_scalar_at_location("PoissonSolution", probe);
+        CHECK(potential == doctest::Approx(is_2d ? 0.48 : 0.51).epsilon(1.0e-6));
+        const auto weighting = element->interpolate_vector_at_location("RamoUnitaryPotential_gradient", probe);
+        CHECK((initial - weighting).norm() < 1.0e-5);
+
+        uepm::fbmc::device_fbmc_particle electron{
+            .m_carrier = uepm::fbmc::particle(0, uepm::fbmc::particle_type::electron, nullptr),
+            .m_containing_element = element,
+            .m_weight = 10.0};
+        poisson.accumulate(std::span(&electron, 1), 1.0e-15);
+        poisson.update_if_due(false);
+        CHECK(element->interpolate_scalar_at_location("PoissonSolution", probe) == potential);
+        poisson.accumulate({}, 2.0e-15);
+        poisson.update_if_due(false);
+        CHECK(element->interpolate_scalar_at_location("PoissonSolution", probe) < potential);
+        CHECK((element->interpolate_electric_field_at_location(probe) - initial).norm() > 1.0e-4);
+        CHECK(element->get_vertices().front()->get_electron_density() > 0.0);
+        CHECK(element->get_n_charge() == 0.0);
+
+        poisson.accumulate({}, 1.0e-15);
+        poisson.update_if_due(true);
+        CHECK(element->interpolate_scalar_at_location("PoissonSolution", probe) == doctest::Approx(potential));
+        CHECK(element->get_vertices().front()->get_electron_density() == 0.0);
+    };
+    SUBCASE("2D PN mesh") { verify("/examples/PBMC/PN/pn_2d.msh", true, "cathode", "anode"); }
+    SUBCASE("3D cube mesh") { verify("/tests/test_data/cube.msh", false, "z_min", "z_max"); }
+}
+
+TEST_CASE("FBMC selects self consistency with the PBMC Poisson and contact YAML keys") {
+    const auto filename = std::filesystem::temp_directory_path() / "uepm_fbmc_poisson_config_test.yaml";
+    {
+        std::ofstream out(filename);
+        out << R"(input: {device_mesh: device.msh}
+fbmc: {bz_mesh: bands.msh}
+simulation: {frozen_field_mode: false, poisson_frequency: 3}
+contacts:
+  voltages_V: {anode: 0.2, cathode: 0}
+  ramo_electrode: anode
+poisson_mixing: {enabled: true, old_solution_fraction: 0.3}
+geometry_2d: {effective_depth_um: 2}
+)";
+    }
+    const auto config = uepm::fbmc::load_fbmc_device_config(filename);
+    CHECK_FALSE(config.m_frozen_field_mode);
+    CHECK(config.m_poisson.frequency == 3);
+    CHECK(config.m_poisson.contact_voltages_V.at("anode") == 0.2);
+    CHECK(config.m_poisson.ramo_electrode == "anode");
+    CHECK(config.m_poisson.old_potential_fraction == 0.3);
+    CHECK(config.m_poisson.effective_depth_um == 2.0);
+    std::filesystem::remove(filename);
+}
+
+TEST_CASE("A moving FBMC carrier sees the self-consistent field on the next transport step") {
+    class test_bands : public uepm::mesh_bz::ElectronPhonon {
+     public:
+        explicit test_bands(const uepm::pseudopotential::epm_material& material,
+                            uepm::mesh_bz::MeshParticleType type = uepm::mesh_bz::MeshParticleType::conduction)
+            : ElectronPhonon(material) {
+            set_number_threads_mesh_ops(1);
+            set_domain_mode(uepm::mesh_bz::BZDomainMode::positive_octant);
+            read_mesh_geometry_from_msh_file(std::string(PROJECT_SRC_DIR) + "/examples/meshes/bz_mesh.msh");
+            std::vector<double> energies;
+            std::vector<uepm::mesh_bz::vector3> gradients;
+            constexpr double dispersion_eV_m = 1.0e-11;
+            for (const auto& vertex : get_list_vertices()) {
+                const auto& k = vertex.get_position();
+                energies.push_back(dispersion_eV_m * k.norm());
+                gradients.push_back(k.norm() > 0.0 ? (dispersion_eV_m / k.norm()) * k : uepm::mesh_bz::vector3{});
+            }
+            append_band(type, energies, gradients);
+            set_particle_type(type);
+            for (auto& vertex : m_list_vertices) vertex.set_nb_electron_phonon_rates(1);
+            compute_min_max_energies_at_tetras();
+            compute_energy_gradient_at_tetras();
+            for (auto& tetra : m_list_tetrahedra) tetra.pre_compute_sorted_slots_per_band();
+            recompute_tetra_ordered_energies();
+            build_search_tree();
+        }
+    };
+    const uepm::physics::material_repository repository;
+    uepm::pseudopotential::Materials material;
+    material.load_material(repository, "Si", "chel");
+    test_bands bands(material.materials.at("Si"));
+    uepm::file::msh_file input(std::string(PROJECT_SRC_DIR) + "/examples/PBMC/PN/pn_2d.msh");
+    input.read_mesh();
+    uepm::device::device device(input.get_p_mesh());
+    uepm::fbmc::options_device_FBMC options;
+    options.m_impurity_scattering_rate_s_1 = 1.0;
+    SUBCASE("Contact injection records the inward thermal state and signed charge") {
+        device.add_contact("cathode", {-1.0e-8, 0.0, 0.0}, {1.0e-8, 0.25, 0.0});
+        options.m_time_step_s = 1.0e-14;
+        options.m_final_time_s = 2.0e-14;
+        options.m_use_constant_electric_field = true;
+        options.m_keep_particle_history = true;
+        options.m_contact_injection_sources.push_back({
+            .m_position_um = {0.24, 0.12, 0.0},
+            .m_inward_direction = {1.0, 0.0, 0.0},
+            .m_particles_per_second = 4.05e15,
+            .m_weight = 2.0,
+            .m_contact_name = "cathode",
+        });
+        uepm::fbmc::device_fbmc_simulation simulation(device, &bands, options);
+        simulation.advance_particles_one_time_step();
+        REQUIRE(simulation.number_of_electrons() == 40);
+        bool oblique_birth = false;
+        for (const auto& entry : simulation.particles()) {
+            const auto& history = entry.m_carrier.get_history();
+            REQUIRE(history.get_number_of_steps() == 2);
+            const auto& velocity = history.m_velocities.front();
+            CHECK(history.m_time_history.front() == 0.0);
+            CHECK(velocity.x() > 0.0);
+            oblique_birth = oblique_birth || velocity.x() / velocity.norm() < 0.9;
+        }
+        CHECK(oblique_birth);
+        const auto& sample = simulation.history().back();
+        const double charge = -80.0 * uepm::constants::q_e;
+        CHECK(simulation.statistics().m_injected_particles_per_contact.at(0) == 40);
+        CHECK(sample.m_cumulative_injected_contact_charge_C.at(0) / charge == doctest::Approx(1.0));
+        CHECK(sample.m_injected_contact_currents_A.at(0) / (charge / options.m_time_step_s) == doctest::Approx(1.0));
+        CHECK(sample.m_collected_contact_currents_A.at(0) == 0.0);
+    }
+    SUBCASE("Impact pairs are born at the synchronized step boundary") {
+        test_bands holes(material.materials.at("Si"), uepm::mesh_bz::MeshParticleType::valence);
+        options.m_enable_impact_ionization = true;
+        options.m_impact_ionization_model = {1.0e15, 0.0, 0.0};
+        options.m_max_number_particles = 3;
+        options.m_time_step_s = 1.0e-14;
+        options.m_final_time_s = options.m_time_step_s;
+        options.m_use_constant_electric_field = true;
+        options.m_keep_particle_history = true;
+        uepm::fbmc::device_fbmc_simulation simulation(device, &bands, &holes, options);
+        simulation.add_particle_at_position({0.24, 0.12, 0.0});
+        simulation.advance_particles_one_time_step();
+        REQUIRE(simulation.number_of_particles() == 3);
+        for (const auto& entry : simulation.particles()) {
+            CHECK(entry.m_carrier.state().m_time == simulation.time_s());
+        }
+    }
+    SUBCASE("A carrier accelerates in the self-consistent field") {
+        options.m_final_time_s = 2.0 * options.m_time_step_s;
+        uepm::fbmc::device_fbmc_simulation simulation(device, &bands, options);
+        CHECK_THROWS_WITH_AS(simulation.add_particle_at_position({2.0, 0.5, 0.0}),
+                             "FBMC particle position (2, 0.5, 0) um is outside the device mesh",
+                             std::invalid_argument);
+        CHECK(simulation.number_of_particles() == 0);
+        simulation.add_particle_at_position({0.24, 0.12, 0.0}, 10.0);
+
+        uepm::fbmc::fbmc_poisson_config poisson;
+        poisson.contact_voltages_V = {{"cathode", 0.0}, {"anode", 0.2}};
+        poisson.ramo_electrode = "anode";
+        poisson.frequency = 1;
+        simulation.enable_self_consistency(repository.load_all_materials(), poisson);
+        const auto& initial_particle = simulation.particles().front().m_carrier.state();
+        const auto initial_current = simulation.history().front().m_ramo_electron_current_A;
+        const double expected_current = 10.0 * uepm::constants::q_e * 2.0e6 * initial_particle.m_velocity.x();
+        CHECK(initial_current == doctest::Approx(expected_current).epsilon(1.0e-6).scale(0.0));
+        const auto initial_k = simulation.particles().front().m_carrier.state().m_k_vector;
+        simulation.advance_particles_one_time_step();
+        REQUIRE(simulation.number_of_particles() == 1);
+        CHECK(simulation.particles().front().m_carrier.state().m_k_vector.x() > initial_k.x());
+        CHECK(simulation.statistics().m_real_scattering_events == 0);
+        simulation.run();
+        CHECK(simulation.iteration() == 2);
+        CHECK(simulation.time_s() == options.m_final_time_s);
+    }
 }

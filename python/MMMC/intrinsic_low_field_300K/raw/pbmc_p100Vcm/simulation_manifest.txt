@@ -1,0 +1,68 @@
+# UltimateEPM PBMC simulation manifest
+# format_version = 1
+
+[run]
+simulation_type = bulk_PBMC
+status = completed
+started_at_utc = 2026-11-18T12:56:07Z
+finished_at_utc = 2026-11-18T12:56:40Z
+elapsed_seconds = 32.89594237
+command_line = /home/remi/UltimateEPM/build/apps/pbmc.epm -d /home/remi/UltimateEPM/python/MMMC/intrinsic_low_field_300K/raw/pbmc_p100Vcm -m Si -p electron --runner self-scattering -N 10000 -j 1 -t 1.9999999999999999e-11 -T 300 --Ex 100 --impurity-density 0 --warmup 0.2 -e 2 --gamma-samples 500
+working_directory = /home/remi/UltimateEPM
+
+[build]
+project_version = 1.0.0
+build_type = RelWithDebInfo
+compiler = GNU 15.2.0
+hardware_concurrency = 16
+
+[input]
+material = Si
+carrier_type = electron
+runner = self-scattering
+output_directory = /home/remi/UltimateEPM/python/MMMC/intrinsic_low_field_300K/raw/pbmc_p100Vcm
+
+[simulation]
+number_of_particles = 10000
+requested_threads = 1
+random_seed_policy = thread_seed_base_1234
+lattice_temperature_K = 300
+final_time_s = 1.9999999999999999e-11
+fixed_time_step_s = 5e-15
+warmup_fraction = 0.20000000000000001
+record_history = false
+electric_field_x_V_per_m = 10000
+electric_field_y_V_per_m = 0
+electric_field_z_V_per_m = 0
+
+[scattering]
+impact_ionization_enabled = false
+impurity_scattering_enabled = false
+impurity_density_cm_3 = 0
+impurity_model = mobility-empirical
+impurity_screening = debye-analytic
+gamma_max_energy_eV = 2
+gamma_safety_factor = 1.2
+gamma_energy_samples = 500
+computed_gamma_max_s_1 = 661129964800990.12
+
+[results]
+mean_velocity_x_m_per_s = -1438.8093356917584
+mean_kinetic_energy_eV = 0.040056323128452212
+diffusion_x_m2_per_s = 0.0033453233704086593
+diffusion_y_m2_per_s = 0.0033816440535410267
+diffusion_z_m2_per_s = 0.0034002748215092166
+accumulated_carrier_time_s = 1.5999999999997234e-07
+acoustic_events = 388915
+intervalley_absorption_events = 264577
+intervalley_emission_events = 264264
+impurity_events = 0
+impact_ionization_events = 0
+self_scattering_events = 131289481
+impact_ionization_rate_per_carrier_s_1 = 0
+impact_ionization_coefficient_cm_1 = 0
+
+[outputs]
+observables_csv = /home/remi/UltimateEPM/python/MMMC/intrinsic_low_field_300K/raw/pbmc_p100Vcm/observables.csv
+particle_history_exported = false
+simulation_manifest = /home/remi/UltimateEPM/python/MMMC/intrinsic_low_field_300K/raw/pbmc_p100Vcm/simulation_manifest.txt

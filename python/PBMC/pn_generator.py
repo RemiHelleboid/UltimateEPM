@@ -4,9 +4,7 @@ import argparse
 from pathlib import Path
 
 import gmsh
-import matplotlib.pyplot as plt
 import numpy as np
-from scipy.ndimage import gaussian_filter1d
 
 
 def smooth_log(x, values, smoothing_length):
@@ -14,6 +12,8 @@ def smooth_log(x, values, smoothing_length):
 
     if smoothing_length <= 0.0:
         return values
+
+    from scipy.ndimage import gaussian_filter1d
 
     dx = x[1] - x[0]
     sigma = smoothing_length / dx
@@ -92,8 +92,8 @@ def compute_raw_doping_profile(
         diffusion_length=diffusion_length,
     )
 
-    donor = np.clip(donor, min_doping, max_doping)
-    acceptor = np.clip(acceptor, min_doping, max_doping)
+    # donor = np.clip(donor, min_doping, max_doping)
+    # acceptor = np.clip(acceptor, min_doping, max_doping)
 
     return acceptor, donor
 
@@ -314,10 +314,10 @@ def generate_mesh(
 
         node_tags, node_coordinates, _ = gmsh.model.mesh.getNodes()
 
-        x = node_coordinates[0::3]
+        all_x = node_coordinates[0::3]
 
         acceptor, donor, net_doping = compute_doping_profile(
-            x=x,
+            x=all_x,
             device_type=device_type,
             length=length,
             contact_doping_length=contact_doping_length,
@@ -331,7 +331,7 @@ def generate_mesh(
             smoothing_length=smoothing_length,
         )
         temperature = compute_temperature_profile(
-            x=x,
+            x=all_x,
             length=length,
             temperature_left=temperature_left,
             temperature_right=temperature_right,
@@ -363,6 +363,8 @@ def export_profile_plot(
     smoothing_length,
     show_plot,
 ):
+    import matplotlib.pyplot as plt
+
     x = np.linspace(0.0, length, 1000)
 
     acceptor, donor, net_doping = compute_doping_profile(
@@ -511,7 +513,7 @@ def parse_args():
     parser.add_argument(
         "--max-doping",
         type=float,
-        default=1.0e19,
+        default=1.0e100,
         help="Maximum clipped doping concentration in cm^-3.",
     )
 

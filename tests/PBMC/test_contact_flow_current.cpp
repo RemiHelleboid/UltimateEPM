@@ -2,6 +2,8 @@
 
 #include <doctest/doctest.h>
 
+#include <array>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -11,6 +13,7 @@
 #include "device_pbmc_simulation.hpp"
 #include "element2d.hpp"
 #include "pbmc_device_history.hpp"
+#include "msh_file.hpp"
 #include "vertex.hpp"
 
 namespace {
@@ -18,6 +21,13 @@ namespace {
 class contact_flow_harness : public uepm::PBMC::device_pbmc_simulation {
  public:
     using device_pbmc_simulation::device_pbmc_simulation;
+
+    const auto& particles() const { return m_list_particles; }
+
+    void direct_first_carrier(const uepm::mesh::vector3& direction) {
+        auto& particle = *m_list_particles.front();
+        transport_for(particle.type()).set_particle_velocity_direction_preserving_energy(particle, direction);
+    }
 
     void use_constant_weighting_field_per_cm(const uepm::mesh::vector3& weighting_field_per_cm) {
         m_state.m_use_constant_RamoUnitaryElectricField = true;
@@ -140,6 +150,93 @@ TEST_CASE("PBMC transport attributes a segment crossing to its contact before re
     CHECK(simulation.get_number_electrons() == 0);
     CHECK(simulation.collected_contact_total_currents_A()[0] ==
           doctest::Approx(-2.0 * elementary_charge_C / options.m_time_step));
+}
+
+TEST_CASE("Event-driven PBMC processes multiple collisions and synchronizes survivors") {
+    uepm::file::msh_file input(std::string(PROJECT_SRC_DIR) + "/examples/PBMC/PN/pn_2d.msh");
+    input.read_mesh();
+    uepm::device::device device{input.get_p_mesh()};
+    uepm::PBMC::options_device_PBMC options;
+    options.m_time_step = 2.0e-13;
+    options.m_activate_impact_ionization = false;
+    options.m_nb_threads = 2;
+    CHECK_THROWS_AS(contact_flow_harness(device, options, 3), std::invalid_argument);
+
+    options.m_event_driven_scattering = true;
+    options.m_geometry_subsegment_time_s = 2.0e-15;
+    contact_flow_harness simulation(device, options, {0.25, 0.125, 0.0}, 128, 16, 3);
+    simulation.advance_particles_one_time_step();
+    REQUIRE(simulation.particles().size() == 144);
+    bool multiple_collisions = false;
+    for (const auto& particle : simulation.particles()) {
+        CHECK(particle->state().time == options.m_time_step);
+        CHECK(particle->state().position.z() == 0.0);
+        multiple_collisions |= particle->history().total_scattering_event_count() > 1;
+    }
+    CHECK(multiple_collisions);
+}
+
+TEST_CASE("Event-driven PBMC collects a carrier during a free flight") {
+    uepm::file::msh_file input(std::string(PROJECT_SRC_DIR) + "/examples/PBMC/PN/pn_2d.msh");
+    input.read_mesh();
+    uepm::device::device device{input.get_p_mesh()};
+    device.add_contact("anode", {0.5, 0.0, -0.01}, {0.6, 0.25, 0.01});
+    uepm::PBMC::options_device_PBMC options;
+    options.m_event_driven_scattering = true;
+    options.m_activate_impact_ionization = false;
+    options.m_time_step = 1.0e-14;
+    contact_flow_harness simulation(device, options, 3);
+    simulation.add_particle_at_position({0.499999, 0.125, 0.0}, uepm::PBMC::particle_type::electron, 2.0);
+    REQUIRE(simulation.particles().size() == 1);
+    simulation.direct_first_carrier({1.0, 0.0, 0.0});
+    simulation.advance_particles_one_time_step();
+    CHECK(simulation.particles().empty());
+    CHECK(simulation.collected_contact_total_currents_A().at(0) ==
+          doctest::Approx(-2.0 * 1.602176634e-19 / options.m_time_step).scale(0.0));
+}
+
+TEST_CASE("PBMC device scattering modes agree with a fine fixed-step reference") {
+    uepm::file::msh_file input(std::string(PROJECT_SRC_DIR) + "/examples/PBMC/PN/pn_2d.msh");
+    input.read_mesh();
+    auto* mesh = input.get_p_mesh();
+    for (std::size_t i = 0; i < mesh->get_nb_vertices(); ++i) {
+        mesh->get_p_vertex(i)->set_electric_field({-1.0e4, 0.0, 0.0});
+    }
+    uepm::device::device device{mesh};
+    constexpr double duration_s = 1.0e-13;
+    constexpr std::size_t carriers = 1024;
+    constexpr double start_x_um = 0.25;
+    const auto run = [&](bool event_driven, double dt_s) {
+        uepm::PBMC::options_device_PBMC options;
+        options.m_event_driven_scattering = event_driven;
+        options.m_activate_impact_ionization = false;
+        options.m_time_step = dt_s;
+        options.m_geometry_subsegment_time_s = 5.0e-16;
+        contact_flow_harness simulation(device, options, {start_x_um, 0.125, 0.0}, carriers, 0, 42);
+        simulation.use_constant_weighting_field_per_cm({1.0, 0.0, 0.0});
+        for (auto steps = std::llround(duration_s / dt_s); steps > 0; --steps) {
+            simulation.advance_particles_one_time_step();
+        }
+        REQUIRE(simulation.particles().size() == carriers);
+        double displacement_um = 0.0;
+        std::size_t collisions = 0;
+        for (const auto& particle : simulation.particles()) {
+            displacement_um += particle->state().position.x() - start_x_um;
+            collisions += particle->history().total_scattering_event_count();
+        }
+        return std::array<double, 3>{
+            displacement_um * 1.0e-6 / (duration_s * carriers),
+            static_cast<double>(collisions) / carriers,
+            simulation.compute_ramo_current().first};
+    };
+    const auto fixed = run(false, 1.0e-16);
+    const auto event = run(true, 1.0e-14);
+    INFO("Fixed-step / event-driven drift (m/s): ", fixed[0], " / ", event[0],
+         ", collisions/carrier: ", fixed[1], " / ", event[1], ", Ramo current (A): ", fixed[2], " / ", event[2]);
+    CHECK(fixed[0] > 0.0);
+    CHECK(event[0] == doctest::Approx(fixed[0]).scale(0.0).epsilon(0.20));
+    CHECK(event[1] == doctest::Approx(fixed[1]).scale(0.0).epsilon(0.15));
+    CHECK(event[2] == doctest::Approx(fixed[2]).scale(0.0).epsilon(0.25));
 }
 
 TEST_CASE("PBMC history exports named contact-flow current and cumulative charge columns") {

@@ -156,6 +156,15 @@ void export_as_vtk(const mesh::mesh& mesh, const std::string& filename) {
 }
 
 void export_as_vtu(const mesh::mesh& mesh, const std::string& filename) {
+    export_as_vtu(mesh, filename, {});
+}
+
+void export_as_vtu(const mesh::mesh& mesh, const std::string& filename,
+                   std::span<const device_cell_diagnostics> diagnostics) {
+    const auto list_bulk_elements = mesh.get_list_bulk_element();
+    if (!diagnostics.empty() && diagnostics.size() != list_bulk_elements.size()) {
+        throw std::invalid_argument("VTU diagnostics must match the number of mesh cells");
+    }
     std::ofstream file(filename);
 
     if (!file.is_open()) {
@@ -165,7 +174,6 @@ void export_as_vtu(const mesh::mesh& mesh, const std::string& filename) {
     file << std::setprecision(std::numeric_limits<double>::max_digits10);
 
     const auto list_vertices      = mesh.get_list_vertices();
-    const auto list_bulk_elements = mesh.get_list_bulk_element();
 
     const std::size_t number_points = list_vertices.size();
     const std::size_t number_cells  = list_bulk_elements.size();
@@ -302,11 +310,53 @@ void export_as_vtu(const mesh::mesh& mesh, const std::string& filename) {
         file << "        </DataArray>\n";
     }
 
+    if (!diagnostics.empty()) {
+        const auto scalar = [&](const char* name, double device_cell_diagnostics::*member) {
+            file << "        <DataArray type=\"Float64\" Name=\"" << name << "\" format=\"ascii\">\n";
+            for (const auto& cell : diagnostics) file << cell.*member << ' ';
+            file << "\n        </DataArray>\n";
+        };
+        const auto vector = [&](const char* name, mesh::vector3 device_cell_diagnostics::*member) {
+            file << "        <DataArray type=\"Float64\" Name=\"" << name
+                 << "\" NumberOfComponents=\"3\" format=\"ascii\">\n";
+            for (const auto& cell : diagnostics) {
+                const auto& value = cell.*member;
+                file << value.x() << ' ' << value.y() << ' ' << value.z() << ' ';
+            }
+            file << "\n        </DataArray>\n";
+        };
+        scalar("particle_local_average_energy_eV", &device_cell_diagnostics::average_energy_eV);
+        scalar("particle_local_average_speed_m_per_s", &device_cell_diagnostics::average_speed_m_per_s);
+        vector("particle_local_current_density_A_per_m2", &device_cell_diagnostics::current_density_A_per_m2);
+        vector("electric_field_V_per_cm", &device_cell_diagnostics::electric_field_V_per_cm);
+    }
+
     file << "      </CellData>\n";
 
     file << "    </Piece>\n";
     file << "  </UnstructuredGrid>\n";
     file << "</VTKFile>\n";
+    file.close();
+    if (!file) throw std::runtime_error("Could not finish writing VTU file: " + filename);
+}
+
+void write_vtk_time_collection(const std::filesystem::path& filename, std::vector<vtk_time_series_record> records) {
+    std::sort(records.begin(), records.end(), [](const auto& lhs, const auto& rhs) {
+        return lhs.m_time_s < rhs.m_time_s;
+    });
+    std::ofstream stream(filename);
+    if (!stream) throw std::runtime_error("Could not open VTK collection file: " + filename.string());
+    stream << std::setprecision(std::numeric_limits<double>::max_digits10)
+           << "<?xml version=\"1.0\"?>\n"
+              "<VTKFile type=\"Collection\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+              "  <Collection>\n";
+    for (const auto& record : records) {
+        stream << "    <DataSet timestep=\"" << record.m_time_s << "\" group=\"\" part=\"0\" file=\""
+               << record.m_filename << "\"/>\n";
+    }
+    stream << "  </Collection>\n</VTKFile>\n";
+    stream.close();
+    if (!stream) throw std::runtime_error("Could not write VTK collection file: " + filename.string());
 }
 
 }  // namespace file

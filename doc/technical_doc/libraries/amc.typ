@@ -716,9 +716,9 @@ directory is interpreted from the process working directory.
 === Time integration and self-consistency
 
 #table(
-  columns: (1.55fr, 0.75fr, 2.7fr),
+  columns: (1.55fr, 0.75fr, 2.7fr, 3fr),
   align: (left, center, left),
-  table.header([YAML key], [Default], [Meaning]),
+  table.header([YAML key], [Default], [Meaning], [possible values]),
   [`simulation.final_time_s`], [$10^(-12)$ s],
   [Requested final physical simulation time. It must be strictly positive.],
   [`simulation.time_step_s`], [$10^(-15)$ s],
