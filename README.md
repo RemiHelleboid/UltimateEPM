@@ -1,225 +1,231 @@
-# UltimateEPM 
-Band structure and DOS computation using empirical pseudopotentials on the full Brillouin-Zone using Empirical Pseudo-Potential Method. It includes the following features:
-* Standard __EPM over high symmetry k-points__ in the Brillouin zone, including __nonlocal correction__ and __spin orbit coupling__.
-* Calculation of the __band structure and DOS on a mesh of k-points in the Brillouin zone__.
-* MPI and OpenMP __parallelization__.
+# UltimateEPM
+
+[![Build](https://github.com/RemiHelleboid/UltimateEPM/actions/workflows/ci_comp.yaml/badge.svg)](https://github.com/RemiHelleboid/UltimateEPM/actions/workflows/ci_comp.yaml)
+[![Unit tests](https://github.com/RemiHelleboid/UltimateEPM/actions/workflows/ci.yaml/badge.svg)](https://github.com/RemiHelleboid/UltimateEPM/actions/workflows/ci.yaml)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
+[![License](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
 
-[![CI Build](https://github.com/RemiHelleboid/UltimateEPM/actions/workflows/ci_comp.yaml/badge.svg)](https://github.com/RemiHelleboid/UltimateEPM/actions/workflows/ci_comp.yaml)
-[![CI Unit Tests](https://github.com/RemiHelleboid/UltimateEPM/actions/workflows/ci.yaml/badge.svg)](https://github.com/RemiHelleboid/UltimateEPM/actions/workflows/ci.yaml)
+**From electronic band structure to semiconductor device simulation**
 
----
+UltimateEPM is a C++ framework for computing semiconductor band structures with the empirical pseudopotential method (EPM) and simulating carrier transport with Monte Carlo methods. You can trace a band along a crystal symmetry path, use a full Brillouin zone mesh to calculate scattering rates, or follow electrons and holes through a device as their charge changes the electric field.
 
-This repository was initially a fork from : [EmpiricalPseudopotential](https://github.com/aromanro/EmpiricalPseudopotential) of [Adrian Roman](https://compphys.go.ro/empirical-pseudopotential/).
+[Quick start](#quick-start) · [Density of states](#density-of-states) · [Bulk transport](#bulk-transport) · [ADMC](#advection-diffusion-monte-carlo) · [Device simulation](#device-simulation) · [Applications](#applications) · [Materials](#materials)
 
----
+|                             Silicon band structure                             |                       Hybrid Monte Carlo device simulation                       |
+| :----------------------------------------------------------------------------: | :------------------------------------------------------------------------------: |
+| ![Silicon band energies along a high-symmetry path](doc/img/band_structure_Si.png) | ![Particles in a device cross section, colored by energy in eV](doc/img/HBMC_00.png) |
+|                 Band energies along a path in reciprocal space                 |                  Carrier energies across a device in real space                  |
 
-## Features
+## How the calculations fit together
 
-UltimateEPM supports :
--  __Band structure over a path of high-symmetry points__ in the Brillouin zone.
--  __Band structure over all k-points__ of an input mesh of the Brillouin Zone (or a fraction of it).
--  __Electronic propreties__ including __density of states, Dielectric function computation (q-dependent)__
--  __Electron-phonon interaction__ : electron-phonon scattering rates
--  __Electronic transport__ : Monte Carlo based transport (Full-Band, Parabolic Band, Advection-Diffusion Monte Carlo)
--  __Self-Consistent Device simulation__ : Particle-based device simulation with Monte Carlo transport and Poisson electrostatics solved together. 
+A path through the Brillouin zone is enough to plot a band diagram. For the density of states or full-band transport, sample a volume instead. A parabolic-band device simulation can start directly from a device mesh and material parameters.
 
----
+```mermaid
+flowchart LR
+    EPM[Empirical pseudopotentials] --> Path[Band diagram]
+    EPM --> BZ[Bands on a 3D mesh]
+    BZ --> DOS[Density of states]
+    BZ --> Rates[Electron-phonon rates]
+    Rates --> FB[Full-band Monte Carlo]
+    FB --> Bulk[Bulk transport]
+    FB --> Device[Device transport]
+    PB[Parabolic-band Monte Carlo] --> Bulk
+    PB --> Device
+    Mobility[Mobility model] --> AD[Advection-diffusion Monte Carlo]
+    AD --> Bulk
+    AD --> Device
+    Device -->|Charge density| Poisson[Poisson solver]
+    Poisson -->|Electric field| Device
+```
 
-__Compute the electronic band structure over a path of high-symmetry points (e.g. $L \Gamma XWKULWXK \Gamma$) for a given material, and plot the results.__
+## Quick start
 
-![Band structure of Silicon](doc/img/band_structure_Si.png)
+### Build
 
-The SOC can be included in the computation:
+Install Git, CMake 3.15 or newer, a C++20 compiler with OpenMP support, and the Gmsh development files (`gmsh.h` and the Gmsh library). CMake downloads Eigen, yaml-cpp, fmt and rapidcsv during configuration. MPI is optional and enables the dielectric function application.
 
-![Band structure of Ge with SOC](doc/img/GeSOC.png)
+```bash
+git clone https://github.com/RemiHelleboid/UltimateEPM.git
+cd UltimateEPM
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel 4
+```
 
----
+If Gmsh is installed outside the system search path, set `GMSH_DIR` to its installation prefix before configuring. Run the examples below from the repository root.
 
-__Compute the electronic band structure over all k-points of an input mesh of the Brillouin Zone (or a fraction of it). The result can then be visualized, for example, through iso-energy surface.__  
-<img src="doc/img/rotation_animation_4th_band_iso.gif" width="600">
+<details>
+<summary>Build options and tests</summary>
 
----
+| CMake option          | Default | Effect                                    |
+| --------------------- | ------- | ----------------------------------------- |
+| `ENABLE_MPI_BUILD`    | ON      | Build `epsilon.epm` when MPI is available |
+| `ENABLE_BUILD_TEST`   | OFF     | Build the test suite                      |
+| `ENABLE_BUILD_DOC`    | OFF     | Enable Doxygen documentation              |
+| `ENABLE_MARCH_NATIVE` | ON      | Optimize for the build machine's CPU      |
 
-__Compute the density of states over the all Brillouin Zone.__   
-![Band structure of Silicon](doc/img/silicon_dos_per_band.png)
-![Band structure of Silicon](doc/img/dos_total_silicon.png)
+```bash
+cmake -S . -B build -DENABLE_BUILD_TEST=ON
+cmake --build build --parallel 4
+(cd build && ctest --output-on-failure)
+```
 
----
+</details>
 
-__Dielectric function computation (q-dependent)__
-![Band structure of Silicon](/doc/img/dielectric_func_Si.png)
-![Maps of the dielectric function](/doc/img/dielectric_map_Si.png)
+### Compute eight silicon bands
 
-## Build and Compilation
+Sample 100 points along **L → Γ → X**. The path string uses `G` for Γ.
 
-### Dependencies
+```bash
+./build/apps/EmpiricalPseudoPotentialMain \
+  -m Si -p LGX -b 8 -N 100 -n 10 -j 4 -r build/si
+```
 
-This project relies on these libraries:
+Open `build/si/EPM_Si_nb_bands_8_path_LGX_size_basis_137.txt`. The header identifies the symmetry points. Each data row gives eight energies in eV at one k-point, with the valence band maximum set to zero. This example gives a gap of about **1.06 eV** along the sampled path.
 
--   [Eigen](https://eigen.tuxfamily.org)
--   [GMSH](https://gmsh.info/)
--   [OpenMP](https://www.openmp.org/)
--   [tclap](http://tclap.sourceforge.net/)
+To explore a different model, use `-d` to select a [silicon parameter set](data/materials/Si/epm/). The path application also supports nonlocal corrections (`-C`) and spin–orbit coupling (`-S`) with suitable parameters.
 
-You will also need standard packages such as CMake, Make, a C++ compiler, etc.
-A **minimal installation** command would look like:  
-`sudo apt-get update && sudo apt-get install -y apt-utils cmake g++ libopenmpi-dev`
+## Density of states
 
-If you don't have **Eigen** install on your system, the sources will be automatically fetched by CMake when you'll compile the project. You don't need to do anything. [Eigen Website](https://eigen.tuxfamily.org).
+Generate a Brillouin zone mesh, compute four valence and two conduction bands at its vertices, then integrate over the mesh. Keep the band counts consistent between the last two commands.
 
-The **tclap** library is headers-only and embedded in the sources of the project.
-You do not need to install it.
+```bash
+(
+  cd build || exit 1
+  ./apps/bz_meshing.epm --mode conduction --level 0 --mesh 0.3 \
+    --bz-domain full --nogui -o bz_geometry.msh
+  ./apps/BandsOnBZ -f bz_geometry.msh -m Si -c 2 -v 4 -n 10 \
+    --bz-domain full -j 4 -o bz_bands.msh
+  ./apps/DOS_MeshBZ -f bz_bands.msh -m Si -c 2 -v 4 \
+    --bz-domain full -e 200 -j 4
+)
+```
 
-You can install **GMSH** from sources straightforwardly :  
-Go wherever you want to install the library and run:  
-`git clone https://gitlab.onelab.info/gmsh/gmsh.git && cd gmsh && mkdir build && cd build && cmake -DCMAKE_BUILD_TYPE=Release -DENABLE_BUILD_SHARED=1 -DENABLE_PRIVATE_API=1 .. && make -j 8 shared && make install/fast && cd .. && rm -rf gmsh `  
-Find more informations on [GMSH Website](https://gmsh.info/).
+Inspect the energy fields in `build/bz_bands.msh` with Gmsh. The file `build/DOS_bz_bands.csv` contains an energy column and a density-of-states column for each band. This coarse mesh keeps the example fast. Refine the mesh and check convergence before using the values quantitatively.
 
-### Compilation
+<details>
+<summary>Explore an isoenergy surface, silicon density of states and dielectric response</summary>
 
-*    `git clone https://github.com/RemiHelleboid/EmpiricalPseudopotential.git`  
-*    `cd UltimateEPM`  
-*    `mkdir build && cd build`  
-*    `cmake ..`  
-*    `make`  
+![Rotating constant-energy surface of the fourth band](doc/img/rotation_animation_4th_band_iso.gif)
 
----
+|                                  Silicon density of states by band                                  |                       Silicon dielectric function                        |
+| :-------------------------------------------------------------------------------------------------: | :----------------------------------------------------------------------: |
+| ![Contributions of individual silicon bands to the density of states](doc/img/silicon_dos_per_band.png) | ![Calculated dielectric function of silicon](doc/img/dielectric_func_Si.png) |
 
-## Usage
+</details>
 
+## Bulk transport
 
+### Advection-diffusion Monte Carlo
 
-### Band structure plot over a __path of high symmetry points__
+Advection–diffusion Monte Carlo (ADMC) advances each carrier by combining drift in the electric field with a random displacement due to diffusion. For silicon, the [Arora–Canali mobility model](data/materials/Si/admc/arora-canali.yaml) accounts for doping, temperature and field strength. You can run ADMC directly without preparing a Brillouin zone mesh or scattering tables.
 
-To plot the band structure over a path $LKW \Gamma XWL \Gamma K$ for a given materials, use:  
-`./apps/EmpiricalPseudoPotentialMain -m Si -b 16 -N 2000 -n 10 -r output_dir -j 4 -p LGXWKULWXKG -C -P`  
-* The `-m Si` sets the __material__ on which the band structure is computed to Silicon.
-* The `-b 16` option means to compute and export __16 bands__. 
-* The `-N 2000` option means that the path will be __discretized in 2000 points__.
-* The `-n 10` option specifies the __number of nearest neighbors__ used to compute the band structure. 
-* The `-C` option means that the __nonlocal corrections__ are used.  
-* The `-r output_dir` means that the results of the computation will be __stored in the output_dir directory__ (it is created if it does not exist yet).
-* The `-j 4` option requires the computation to be run with __parallelization on 4 CPUs.__
-* The `-p LGXWKULWXKG ` option specifies the __path__ on which the band structure must be computed. G stands for $\Gamma$.
-* The -P option will trigger a call to a __python script that will plot__ the calculated band structure after it has been computed.
+Track 10,000 electrons for 10 ps at 300 K in a uniform field of 1,000 V/cm along +x.
 
-___Additional possibilities___
-* If you __don't specify the material__ with the `-m SymBol` option, the computation __will be done for all the available materials.__
-* If you want to get __all material__ on __many different paths__, use the `-A` option, and don't specify either material or path.
-* Use `./apps/EmpiricalPseudoPotentialMain --help` to `display the help` of the program.
+```bash
+./build/apps/admc_bulk.epm -p electron -N 10000 -T 300 \
+  --doping 1e16 --Ex 1000 -t 1e-11 --dt 1e-13 --seed 1234 \
+  --export-displacements -d build/admc_bulk
+```
 
-___Outputs___
-* The energies at each point in the path, for each band, is stored in a file with the form `EEP_Si_nb_bands_16_path_LGXWKULWXKG_size_basis_137.txt`.
-* If the `-P` option was set, the plot of the band structured is also stored as .png and .pdf files.
+In `build/admc_bulk/observables.csv`, look for a **negative electron drift velocity** along x. Compare the three measured diffusion coefficients with the Einstein prediction $D = \mu k_B T / q$, about 0.0029 m²/s for this example. The command accepts fields in V/cm and reports them in V/m. Use `final_displacements.csv` to plot the spread of individual carriers.
 
----
-### __Band structure computation over a mesh of the Brillouin Zone__
+### Full-band Monte Carlo
 
+For full-band Monte Carlo (FBMC), start with a mesh containing band energies and gradients. Use `elph.epm` to compute electron–phonon scattering rates, then pass the rates and mesh to `fbmc.epm`. Keep the carrier type, temperature and band selection consistent across stages.
 
-To compute the electronic band structure over a mesh of the Brillouin zone, the command is:  
-`./apps/BandsOnBZ -f bz_mesh.msh -m Si -b 12 -n 10 -C -j 8 -o output_file 
-`
-* The `-m Si` sets the __material__ on which the band structure is computed to Silicon.
-* The `-C` option means that the __nonlocal corrections__ are used.  
-* The `-b 12` option means to compute and export __16 bands__. 
-* The `-j 8` option requires the computation to be run with __parallelization on 8 CPUs.__ (OpenMP)
-* `-o output_file` can be used to set the name of the __output file__.
+If you're fitting deformation potentials, export the scattering kernels once. You can then change the deformation potential parameters and regenerate rates without repeating the search for final states.
 
-___MPI___  
-This program has an __MPI version__, for the same arguments as previously, the command is:  
-`mpirun -np 8 ./apps/mpiBandsOnBZ -f bz_mesh.msh -m Si -b 12 -n 10 -o output_file`  
-* The parallelization is performed over the k-points of the BZ mesh.
+- [Follow the kernel, rate and bulk transport workflow](doc/elph_fbmc_runtime.md)
+- [Inspect the rate fitting script](examples/fbmc/rates_fit_workflow.sh)
+- [Browse reference data for mobility, drift velocity and mean energy](examples/references/)
 
+## Device simulation
 
-___Output___ 
-* The result of the computation, i.e. the energy of each band at each vertex of the input mesh, is stored as follows: for each band the energies are store as a gmsh "view" which is the name for the physical data (scalar, vector field, tensor, ...) in the mesh. 
+### PN junction with PBMC
 
-![Band structure of Silicon](doc/img/gmsh_band_views.png)
+The device solvers couple particle transport to Poisson's equation. Start with the supplied **reverse-biased silicon PN junction** to run a short parabolic-band Monte Carlo (PBMC) calculation. The YAML file locates the device mesh relative to its own directory.
 
----
-### __Density of States Computation__
-The command to compute the Density of State is:  
-`./apps/DOS_MeshBZ -f input_mesh_with_bands.msh -m Si -b 12 -e 500  -j 8 -P`  
+```bash
+./build/apps/device_pbmc.epm -c examples/PBMC/PN/pn_reverse.yaml \
+  --set simulation.final_time_s=1e-15 \
+  --set run.output_directory="$PWD/build/pn_test"
+```
 
-* The `-f input_mesh_with_bands.msh` the __mesh file with the energy bands computed__, resulting from the computation with `BandsOnBZ` program.
-* The `-m Si` sets the __material__ on which the band structure is computed to Germanium.
-* The `-b 12` the number of bands to consider, here: __16 bands.__
-* The `-e 500` option sets the __number of energies with whom the energy range of each band is discretized.__ 
-* The `-j 8` option requires the computation to be run with __parallelization on 8 CPUs.__
-* The -P option will trigger a call to a __python script that will plot__ the density of states after it has been computed.
-* `-o output_file` can be used to set the name of the __output file.__
+This 1 fs run checks initialization and output. Inspect `device_history.csv` and `final_particle_state.csv` in `build/pn_test/`. Remove the time override to run the configured 10 ps simulation.
 
-___MPI___  
-This program has an __MPI version__, for the same arguments as previously, the command is:  
-`mpirun -np 8 ./apps/mpiDOS_MeshBZ -f input_mesh_with_bands.msh -m Si -b 12 -e 500 -P `   
-* The parallelization is performed over the bands and the energies.
+### PN junction with ADMC
 
----
+Reuse the same junction mesh, bias and contact settings with the ADMC solver. This short run advances the carriers for ten 1 fs steps and updates the electric field self-consistently.
 
+```bash
+./build/apps/device_admc.epm -c examples/PBMC/PN/pn_reverse.yaml \
+  --set simulation.final_time_s=1e-14 --set simulation.time_step_s=1e-15 \
+  --set run.output_directory="$PWD/build/admc_pn"
+```
 
+Check `build/admc_pn/simulation_manifest.txt` for the run settings and `device_history.csv` for the time evolution. Both junction examples are short startup checks. For a comparison of the two models, choose a common physical duration and check time-step convergence for each solver.
 
-### __Full-Band Monte Carlo Workflow__
+### More device examples
 
-To run a bulk transport Monte Carlo, the steps are : 
- 
-* Generation of a BZ mesh : `bz_meshing.epm --mode conduction --level 0 --mesh 0.1 --bz-domain full --nogui -o bz_geometry.msh`
-* Computation of the electronic band structure over the mesh : `BandsOnBZ -f bz_geometry.msh -m Si -c 2 -v 2 -n 10   --bz-domain full -j 8 -w -o bz_bands.msh`
-* Computation of the electron-phonon scattering rates : `elph.epm -f bz_bands.msh -m Si --carrier electron -c 2 -v 0 --phonon-params fischetti --bz-domain full -T 300 -E 0.5 -j 8 -w --rates-only --skip-mesh-vtk --export-rates --rates-out electron_rates.csv`
-* Bulkk Full-Band Monte Carlo run : `fbmc.epm -f bz.msh   -p electron_rates.csv   -m Si  --carrier electron   --phonon-params remi-2026  --impact-ionization-params keldysh   -c 2 -v 0   -N 1000   -j 16   -T 300   -e 2.5   -t 50e-12   --Ex 5.0e5   --seed 1234   -d fbmc_results`
+| To explore                                                  | Start with                                                                                                               |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Forward and reverse bias                                    | [PBMC junction configurations and mesh](examples/PBMC/PN/)                                                            |
+| Gate bias and terminal currents                             | [nMOS configurations](examples/PBMC/nMOS/) and [current plotting notebook](examples/PBMC/nMOS/plot_currents.ipynb) |
+| Full-band transport in a junction                           | [FBMC workflow script](examples/fbmc/pn_reverse_workflow.sh)                                                          |
+| Switching between PBMC and FBMC in different device regions | [Hybrid Monte Carlo walkthrough](examples/HBMC/README.md)                                                             |
 
+## Applications
 
-## Performances
+Executables are in `build/apps/`. Use `--help` for the options supported by each application.
 
-This section reports some performances of the code. We show comparison between parallelization with OpenMP and MPI. The numbers are shown only as a rough estimation, and one should not rely to much on the accuracy here.
-### Band structure computation
-![Band structure of Silicon](doc/img/BandsOnBZ_Computation_Time.png)
+| Transport model                 | Bulk            | Self-consistent device |
+| ------------------------------- | --------------- | ---------------------- |
+| Full-band Monte Carlo           | `fbmc.epm`      | `device_fbmc.epm`      |
+| Parabolic-band Monte Carlo      | `pbmc.epm`      | `device_pbmc.epm`      |
+| Advection–diffusion Monte Carlo | `admc_bulk.epm` | `device_admc.epm`      |
+| Hybrid PBMC/FBMC                | —               | `device_hbmc.epm`      |
+| Mixed method Monte Carlo        | —               | `device_mmmc.epm`      |
 
+| Calculation                                        | Executables                        |
+| -------------------------------------------------- | ---------------------------------- |
+| Band structure along a symmetry path               | `EmpiricalPseudoPotentialMain`     |
+| Brillouin zone meshing and band energies           | `bz_meshing.epm`, `BandsOnBZ`      |
+| Band edges and valley fitting                      | `epm_band_edges`, `epm_valley_fit` |
+| Eigenstates on original and shifted k-point meshes | `fullstates.epm`                   |
+| Density of states and dielectric response          | `DOS_MeshBZ`, `epsilon.epm` (MPI)  |
+| Electron–phonon scattering and impact ionization   | `elph.epm`, `impact_io.epm`        |
+| Parabolic-band scattering rates                    | `pbmc_rates`                       |
 
-_Band structure computation of Silicon for 16 bands, on a full BZ mesh of around 300K points with local EPM._
+## Materials
 
-For band structure code, the parallelization is done over the k-points.
-Computation for every k-points is completely independent from the others, which leads to a very good scaling, as the above image shows. MPI enables to reach higher number of cores, so that the total computation time falls under one minute.
+Each [material directory](data/materials/) contains a `material.yaml` file and the parameter sets available for that material. Check the directory for the model you intend to use. For example, [silicon](data/materials/Si/) has separate parameter sets for electronic structure, electron–phonon scattering and impact ionization.
 
-### Density of states computation
+See the [material database guide](data/materials/README.md) for the file layout and the [comparison of local and nonlocal band structures](doc/img/bands_many_mat_vert.png) for examples across eight materials.
 
-![Band structure of Silicon](doc/img/DOS_Computation_Time.png)
+## Performance
 
----
-## Brillouin Zone Meshing
-To get the required mesh of the Brillouin Zone, you can use the BZ.py script from the great J. Grebot, there: [fcc-bz-mesh](https://github.com/JGrebot/fcc-bz-mesh).
+Band energies at different k-points can be computed independently. Use `-j` to set the OpenMP thread count in the band and DOS examples. The [band structure](doc/img/BandsOnBZ_Computation_Time.png) and [DOS](doc/img/DOS_Computation_Time.png) scaling plots show historical measurements. Their MPI curves refer to earlier implementations.
 
-![Band structure of Silicon](doc/img/bz_mesh_jg_8.png)
+## Scientific references
 
----
+### Key publications on Monte Carlo transport and SPAD simulation
 
-## Available Materials
+1. **Space charge and quenching** — R. Helleboid et al., [Modeling and simulation of SPAD quenching including space-charge effect](https://doi.org/10.1088/1361-6463/ae9d86), *Journal of Physics D: Applied Physics* **59**, 365101 (2026). [ResearchGate](https://www.researchgate.net/publication/413588177_Modeling_and_simulation_of_SPAD_quenching_including_space-charge_effect)
+2. **Doctoral thesis** — R. Helleboid, [Advanced modeling and simulation of Single-Photon Avalanche Diodes](https://theses.fr/2024UPAST193) (2024). [DOI](https://doi.org/10.70675/56cbb37bz7179z4357z91a5z2852363aa0af)
+3. **ADMC and avalanche simulation** — R. Helleboid et al., [A Fokker–Planck-based Monte Carlo method for electronic transport and avalanche simulation in single-photon avalanche diodes](https://doi.org/10.1088/1361-6463/ac9b6a), *Journal of Physics D: Applied Physics* **55**, 505102 (2022). [PDF](https://iopscience.iop.org/article/10.1088/1361-6463/ac9b6a/pdf)
 
-If you have data for materials that are not yet available in the code, feel free to contact us, we would be glad to add it.
+### Empirical pseudopotentials and electron–phonon coupling
 
-| Material   |  Local  |  Nonlocal |
-|------------|:-------:|----------:|
-| Si         |   Yes   |    Yes    |
-| Ge         |   Yes   |    Yes    |
-| GaP        |   Yes   |    Yes    |
-| GaAs       |   Yes   |    Yes    |
-| AlSb       |   Yes   |    No     |
-| InP        |   Yes   |    Yes    |
-| InAs       |   Yes   |    Yes    |
-| InSb       |   Yes   |    Yes    |
-| AlAs       |   Yes   |    No     |
-| ZnSe       |   No    |    Yes    |
-| CdTe       |   No    |    Yes    |
+- M. L. Cohen and T. K. Bergstresser, [Band Structures and Pseudopotential Form Factors for Fourteen Semiconductors of the Diamond and Zinc-blende Structures](https://doi.org/10.1103/PhysRev.141.789), Phys. Rev. **141**, 789–796 (1966).
+- J. R. Chelikowsky and M. L. Cohen, [Nonlocal pseudopotential calculations for the electronic structure of eleven diamond and zinc-blende semiconductors](https://doi.org/10.1103/PhysRevB.14.556), Phys. Rev. B **14**, 556–582 (1976).
+- W. Pötz and P. Vogl, [Theory of optical-phonon deformation potentials in tetrahedral semiconductors](https://doi.org/10.1103/PhysRevB.24.2025), Phys. Rev. B **24**, 2025–2037 (1981).
 
-### Comparison of the standard EPM with the nonlocal EPM for 8 materials. 
-![With and without nonlocal correction](doc/img/bands_many_mat_vert.png)
----
-## References
-1. Cohen, M. L. & Bergstresser, T. K. Band Structures and Pseudopotential Form Factors for Fourteen Semiconductors of the Diamond and Zinc-blende Structures. Phys. Rev. 141, 789–796 (1966).    
-2. Chelikowsky, J. R. & Cohen, M. L. Nonlocal pseudopotential calculations for the electronic structure of eleven diamond and zinc-blende semiconductors. Phys. Rev. B 14, 556–582 (1976).    
-3. Pötz, W. & Vogl, P. Theory of optical-phonon deformation potentials in tetrahedral semiconductors. Phys. Rev. B 24, 2025–2037 (1981).  
+## Contributing
 
+When proposing a material parameter set, include the source, units and a calculation that others can reproduce. For a numerical issue, include the command, material parameters, mesh or configuration, and the expected and observed results.
 
-## Acknowledgements
-* Adrian Roman for the initial version of the code.
-* Jeremy Grebot for the BZ meshing script.
-* Marco Pala and Alessandro Pilotto: support for the non-local corrections.
+## Acknowledgements and license
+
+UltimateEPM began as a fork of Adrian Roman's [EmpiricalPseudopotential](https://github.com/aromanro/EmpiricalPseudopotential). Thanks to Jeremy Grebot for the [Brillouin zone meshing script](https://github.com/JGrebot/fcc-bz-mesh) and to Marco Pala and Alessandro Pilotto for their support with nonlocal corrections to the EMPs.
+
+UltimateEPM is distributed under the [GNU General Public License v3](LICENSE).
