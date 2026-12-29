@@ -40,6 +40,8 @@ flowchart LR
 
 ## Quick start
 
+[Docker setup](utils/docker/README.md) · Standalone image with all applications compiled.
+
 ### Build
 
 You need Git, CMake, a C++20 compiler with OpenMP support and the Gmsh development files. On Debian or Ubuntu, you can [install Gmsh from source](doc/installation.md#install-gmsh) after cloning and before running CMake. See the [compilation guide](doc/installation.md) for Linux packages, custom Gmsh installations, MPI, build options and tests.

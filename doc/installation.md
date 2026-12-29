@@ -1,6 +1,7 @@
 # Building UltimateEPM
 
 The commands below use Bash on Debian or Ubuntu.
+For a standalone image with all applications compiled, see the [Docker setup](../utils/docker/README.md).
 
 1. [Clone the repository](#clone-the-repository).
 2. [Install Gmsh](#install-gmsh) if needed.
