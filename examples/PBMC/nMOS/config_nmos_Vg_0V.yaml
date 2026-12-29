@@ -16,7 +16,7 @@ simulation:
   time_step_s: 1e-16
   temperature_K: 300
   max_particles: 1000000000
-  poisson_frequency: 5
+  poisson_frequency: 2
   stop_when_no_electrons: true
 
 transport:

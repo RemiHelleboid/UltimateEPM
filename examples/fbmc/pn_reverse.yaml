@@ -27,7 +27,7 @@ simulation:
   time_step_s: 1.0e-16
   final_time_s: 1.0e-13
   frozen_field_mode: false
-  poisson_frequency: 5
+  poisson_frequency: 2
 
 transport:
   max_energy_eV: 0.5

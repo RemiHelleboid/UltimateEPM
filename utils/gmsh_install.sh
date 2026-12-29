@@ -34,7 +34,11 @@ fi
     libocct-visualization-dev
 
 # Download Gmsh
-git clone --depth 1 \
+gmsh_ref_args=()
+if [[ -n "${GMSH_REF:-}" ]]; then
+    gmsh_ref_args=(--branch "$GMSH_REF")
+fi
+git clone --depth 1 "${gmsh_ref_args[@]}" \
     https://gitlab.onelab.info/gmsh/gmsh.git \
     "$BUILD_DIR/gmsh"
 

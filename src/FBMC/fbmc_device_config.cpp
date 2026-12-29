@@ -279,7 +279,7 @@ run:
   seed: 1234
 simulation:
   frozen_field_mode: true
-  poisson_frequency: 5
+  poisson_frequency: 2
   final_time_s: 1.0e-12
   time_step_s: 1.0e-15
   temperature_K: 300.0

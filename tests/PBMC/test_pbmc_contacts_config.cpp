@@ -83,7 +83,7 @@ input:
   device_mesh: pn.msh
 simulation:
   time_step_s: 1.0e-16
-  poisson_frequency: 5
+  poisson_frequency: 2
 contacts:
   voltages_V:
     anode: 0.0
@@ -93,7 +93,7 @@ contacts:
     cathode: true
   ramo_electrode: anode
 output:
-  contact_current_window_s: 4.0e-16
+  contact_current_window_s: 1.0e-16
 quench_circuit:
   enabled: false
 )");
@@ -101,6 +101,7 @@ quench_circuit:
     CHECK_THROWS_WITH_AS(uepm::PBMC::load_device_pbmc_config(path),
                          "output.contact_current_window_s must be zero or span at least one complete Poisson batch.",
                          std::invalid_argument);
+    CHECK_NOTHROW(uepm::PBMC::load_device_pbmc_config(path, {"output.contact_current_window_s=2.0e-16"}));
 }
 
 TEST_CASE("PBMC config accepts named PN contacts") {

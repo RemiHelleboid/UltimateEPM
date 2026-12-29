@@ -51,3 +51,51 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/results:/results" \
     ultimateepm:latest ./apps/EmpiricalPseudoPotentialMain \
     -m Si -p LGX -b 8 -N 100 -n 10 -j 4 -r /results/si
 ```
+
+## CI image
+
+[Dockerfile.ci](Dockerfile.ci) provides Ubuntu 26.04, GCC and G++ 15, CMake,
+OpenMPI, BLAS, LAPACK and Gmsh 4.15.0 with OpenCASCADE. The image contains
+the toolchain only. CI supplies the source checkout at run time.
+
+### 1. Build locally
+
+Run from the repository root. The final `utils` argument makes
+`gmsh_install.sh` available to the build.
+
+```bash
+docker build --pull -f utils/docker/Dockerfile.ci \
+    -t ultimateepm-ci:gcc15-gmsh4.15.0 utils
+```
+
+Use `--build-arg JOBS=2` to reduce memory usage during Gmsh compilation.
+If you override `GMSH_REF`, update the image tag to match.
+
+### 2. Validate the checkout
+
+```bash
+docker run --rm -v "$PWD:/workspace:ro" \
+    ultimateepm-ci:gcc15-gmsh4.15.0 \
+    bash utils/docker/check-ci.sh /tmp/ultimateepm-build
+```
+
+This mounts the current checkout read-only, including local edits. CMake
+downloads dependencies and builds in the container. The check requires MPI
+and runs CTest with failure output. An empty test suite fails the check.
+The container and build directory are discarded on exit.
+
+### 3. Publish to Docker Hub
+
+After validation succeeds, choose the repository visibility on Docker Hub.
+For anonymous pulls from GitHub Actions, use a public repository.
+Replace `YOUR_NAMESPACE` with your Docker Hub user or organization.
+
+```bash
+image=YOUR_NAMESPACE/ultimateepm-ci:gcc15-gmsh4.15.0
+docker login
+docker tag ultimateepm-ci:gcc15-gmsh4.15.0 "$image"
+docker push "$image"
+```
+
+Record the SHA-256 digest printed by the push. Use the published image digest
+in the GitHub Actions job container when switching CI to the new toolchain.
