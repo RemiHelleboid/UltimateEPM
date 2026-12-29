@@ -11,6 +11,8 @@
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 
+#include <filesystem>
+
 #include <fmt/core.h>
 
 #include "device.hpp"
@@ -21,7 +23,6 @@
 #include "pbmc_device_runner.hpp"
 #include "pbmc_device_setup.hpp"
 #include "pbmc_material_model.hpp"
-#include "pbmc_run_manifest.hpp"
 #include "pbmc_scattering_model.hpp"
 #include "pbmc_transport_kernel.hpp"
 #include "poisson_solver_2d.hpp"
@@ -29,8 +30,10 @@
 
 namespace {
 
+const auto nmos_directory = std::filesystem::path(PROJECT_SRC_DIR) / "examples/PBMC/nMOS";
+
 TEST_CASE("Testing Poisson 2d on a NMOS.") {
-    std::string mesh_file_path = "./nmos_test.msh";
+    const auto mesh_file_path = (nmos_directory / "nmos.msh").string();
     fmt::print("Loading mesh: {}\n", mesh_file_path);
 
     uepm::file::msh_file msh_file(mesh_file_path);
@@ -76,6 +79,7 @@ TEST_CASE("Testing Poisson 2d on a NMOS.") {
     fmt::print("Solving Poisson system ...\n");
     MyPoissonSolver.decompose_matrix();
     MyPoissonSolver.solve_system();
+    CHECK(MyPoissonSolver.get_solution().allFinite());
     fmt::print("Exporting solution to mesh ...\n");
     MyPoissonSolver.add_solution_to_mesh_functions("PoissonSolution", true);
     fmt::print("Test completed successfully.\n");
@@ -89,22 +93,18 @@ TEST_CASE("Testing Poisson 2d on a NMOS.") {
 }
 
 TEST_CASE("Testing PBMC Simulation 2d on a NMOS.") {
-    std::string mesh_file_path = "./nmos_test.msh";
-    fmt::print("Loading mesh: {}\n", mesh_file_path);
-
-    // static const std::string file_input_test_msh = PROJECT_SRC_DIR +
-    // std::string("/tests/test_data/config_nmos.yaml");
-    static const std::string config_file_input_test_msh = std::string("./config_nmos.yaml");
-
-    auto config = uepm::PBMC::load_device_pbmc_config(config_file_input_test_msh);
-    // uepm::PBMC::run_self_consistent_device_pbmc_simulation(run_config);
+    auto config = uepm::PBMC::load_device_pbmc_config((nmos_directory / "config_nmos_Vg_0V.yaml").string());
+    // Exercise one Poisson update without running the full example.
+    const auto& self_consistent_options_2d = config.self_consistent_options_2d;
+    config.device_options.m_t_max =
+        config.device_options.m_time_step * self_consistent_options_2d.m_common.m_poisson_frequency;
+    config.device_options.m_export_time_step = false;
+    config.output_dir = "nmos_test_pbmc";
 
     uepm::PBMC::validate_material_symbol(config.material_symbol);
     auto device_options               = config.device_options;
     device_options.m_simulation_name  = config.simulation_name;
     device_options.m_output_directory = config.output_dir;
-
-    auto self_consistent_options_2d = config.self_consistent_options_2d;
 
     device_options.validate();
     self_consistent_options_2d.validate();
@@ -180,9 +180,6 @@ TEST_CASE("Testing PBMC Simulation 2d on a NMOS.") {
                config.starting_position.y(),
                config.starting_position.z());
 
-    const auto&                     common_options = self_consistent_options_2d.m_common;
-    uepm::PBMC::simulation_manifest manifest;
-
     uepm::PBMC::self_consistent_device_pbmc_simulation_2d simulation(simulation_device,
                                                                      device_options,
                                                                      config.self_consistent_options_2d,
@@ -195,5 +192,7 @@ TEST_CASE("Testing PBMC Simulation 2d on a NMOS.") {
     simulation.set_prefix_export_trajectory_filename(trajectory_dir);
 
     simulation.run_self_consistent_transport_simulation();
+    REQUIRE(simulation.get_current_time().has_value());
+    CHECK(*simulation.get_current_time() >= device_options.m_t_max);
 }
 }  // namespace

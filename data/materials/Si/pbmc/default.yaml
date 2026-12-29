@@ -115,7 +115,7 @@ scattering:
   acoustic:
     electron:
       sound_velocity_m_per_s: 6606.666666666667
-      deformation_potential_eV: 6.4
+      deformation_potential_eV: 6.55
       overlap_factor: 1.0
     hole:
       sound_velocity_m_per_s: 6606.0
