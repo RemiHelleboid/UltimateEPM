@@ -1,5 +1,7 @@
 # PBMC nMOS examples
 
+Run the commands below from the project’s `build/` directory.
+
 This directory contains 2D self-consistent PBMC examples for an nMOS device.
 The mesh must provide the contact regions `source`, `drain`, `body`, and `gate`.
 Input paths such as `nmos.msh` are resolved relative to the YAML file.
@@ -32,8 +34,8 @@ currents, contact injection, and whether the channel remains depleted.
 Run:
 
 ```bash
-./build/apps/device_pbmc.epm \
-  --config examples/PBMC/nMOS/config_nmos_close.yaml
+./apps/device_pbmc.epm \
+  --config ../examples/PBMC/nMOS/config_nmos_close.yaml
 ```
 
 ### `config_nmos_open.yaml`
@@ -53,8 +55,8 @@ contacts:
 or from the command line:
 
 ```bash
-./build/apps/device_pbmc.epm \
-  --config examples/PBMC/nMOS/config_nmos_open.yaml \
+./apps/device_pbmc.epm \
+  --config ../examples/PBMC/nMOS/config_nmos_open.yaml \
   --set contacts.voltages_V.gate=1.0
 ```
 
@@ -72,8 +74,8 @@ Relaxed off-gate case. It starts from the same electrical bias as
 Run:
 
 ```bash
-./build/apps/device_pbmc.epm \
-  --config examples/PBMC/nMOS/config_nmos_close_relaxed.yaml
+./apps/device_pbmc.epm \
+  --config ../examples/PBMC/nMOS/config_nmos_close_relaxed.yaml
 ```
 This eneabme more stable results, at the cost of loosing the temporal resolution. Plot of Y vs time are irrelevant physically with this config, it is only there to extract steady-state result (e.g. the drain current here).
 
@@ -129,9 +131,9 @@ This means that we only extract current from particle in this box, it helps redu
 To sweep the gate voltage and extract an IV curve from `probe_ramo_current`:
 
 ```bash
-python3 python/PBMC/amc_IV_runner.py \
-  --exe ./build/apps/device_pbmc.epm \
-  --config examples/PBMC/nMOS/config_nmos_open.yaml \
+python3 ../python/PBMC/amc_IV_runner.py \
+  --exe ./apps/device_pbmc.epm \
+  --config ../examples/PBMC/nMOS/config_nmos_open.yaml \
   --outdir IV_gate_sweep \
   --vmin 0.0 \
   --vmax 1.0 \
@@ -149,9 +151,9 @@ This keeps the drain/source/body voltages from the YAML and only varies
 For a drain-bias sweep at fixed gate voltage:
 
 ```bash
-python3 python/PBMC/amc_IV_runner.py \
-  --exe ./build/apps/device_pbmc.epm \
-  --config examples/PBMC/nMOS/config_nmos_open.yaml \
+python3 ../python/PBMC/amc_IV_runner.py \
+  --exe ./apps/device_pbmc.epm \
+  --config ../examples/PBMC/nMOS/config_nmos_open.yaml \
   --outdir IV_drain_sweep \
   --vmin 0.0 \
   --vmax 0.5 \

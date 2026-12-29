@@ -7,18 +7,20 @@ Start from the repository root. The mesh generator needs the `gmsh` and
 `numpy` Python modules.
 
 ```bash
-cmake -S . -B build
-cmake --build build --target bz_meshing.epm BandsOnBZ elph.epm device_hbmc.epm -j4
+mkdir -p build
+cd build
+cmake ..
+cmake --build . --target bz_meshing.epm BandsOnBZ elph.epm device_hbmc.epm -j4
 ```
 
 ## Run each stage by hand
 
 ```bash
 set -e
-project_dir=$(pwd)
-apps="$project_dir/build/apps"
-mkdir build/pn_reverse_hbmc_manual
-cd build/pn_reverse_hbmc_manual
+project_dir=$(cd .. && pwd)
+apps="$PWD/apps"
+mkdir pn_reverse_hbmc_manual
+cd pn_reverse_hbmc_manual
 cp "$project_dir/examples/fbmc/pn_reverse.yaml" pn_reverse.yaml
 
 # 1. Generate the 2D diode mesh with donor and acceptor doping.
@@ -52,10 +54,10 @@ python3 "$project_dir/python/PBMC/pn_generator.py" pn_2d.msh \
 
 ## Run with the launcher
 
-From the repository root, the launcher runs the same stages:
+Run the launcher from `build/`. If you just ran the manual stages, return there with `cd ..`.
 
 ```bash
-bash examples/HBMC/pn_reverse_workflow.sh build/pn_reverse_hbmc_demo
+bash ../examples/HBMC/pn_reverse_workflow.sh pn_reverse_hbmc_demo
 ```
 
 The script generates both meshes and both phonon-rate tables. To reuse the
@@ -63,8 +65,8 @@ band mesh from that run, leave its k-star map beside it and pass the mesh as
 the second argument. Each workflow invocation needs a fresh output directory.
 
 ```bash
-bash examples/HBMC/pn_reverse_workflow.sh build/pn_reverse_hbmc_reuse \
-  build/pn_reverse_hbmc_demo/bz_bands.msh
+bash ../examples/HBMC/pn_reverse_workflow.sh pn_reverse_hbmc_reuse \
+  pn_reverse_hbmc_demo/bz_bands.msh
 ```
 
 The generated `pn_reverse.yaml` contains the contact voltages and hybrid

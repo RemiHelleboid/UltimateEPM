@@ -1,5 +1,7 @@
 # Electron–phonon and FBMC runtime guide
 
+Run the commands below from the project’s `build/` directory.
+
 This guide describes the practical workflow for computing electron–phonon
 scattering data and using it in full-band Monte Carlo simulations.
 
@@ -7,8 +9,8 @@ It is intentionally organized around *why* each runtime step exists. For the
 precise list of command-line options, use:
 
 ```bash
-./build/apps/elph.epm --help
-./build/apps/fbmc.epm --help
+./apps/elph.epm --help
+./apps/fbmc.epm --help
 ```
 
 ## The three runtime artifacts
@@ -67,7 +69,7 @@ this same convention.
 Kernel generation is the expensive step. A typical electron command is:
 
 ```bash
-./build/apps/elph.epm \
+./apps/elph.epm \
   -f bz.msh \
   -m Si \
   --carrier electron \
@@ -84,7 +86,7 @@ Kernel generation is the expensive step. A typical electron command is:
 For holes:
 
 ```bash
-./build/apps/elph.epm \
+./apps/elph.epm \
   -f bz.msh \
   -m Si \
   --carrier hole \
@@ -180,7 +182,7 @@ external file must still declare the selected material (for example
 After editing `A`, `B`, or `energy-threshold`, reconstruct the rates with:
 
 ```bash
-./build/apps/elph.epm \
+./apps/elph.epm \
   -f bz.msh \
   -m Si \
   --carrier electron \
@@ -206,7 +208,7 @@ command writes the reconstructed rate CSV and then continues to the electron
 diagnostic, MRTA mobility and `--plot` workflow:
 
 ```bash
-./build/apps/elph.epm \
+./apps/elph.epm \
   -f bz.msh \
   -m Si \
   --carrier electron \
@@ -242,7 +244,7 @@ zero-doping Arora mobility from `data/materials/Si/admc/arora-canali.yaml`.
 For example:
 
 ```bash
-python3 python/FBMC/fit_elph_arora.py \
+python3 ../python/FBMC/fit_elph_arora.py \
   --mesh bz.msh \
   --kernel 200=electron_kernels_200K.csv \
   --kernel 250=electron_kernels_250K.csv \
@@ -277,7 +279,7 @@ After the low-field fit, generate a 300 K kernel with an energy window large
 enough for the high-field trajectories. For example:
 
 ```bash
-./build/apps/elph.epm \
+./apps/elph.epm \
   -f bz.msh -m Si \
   --carrier electron \
   --phonon-params remi-2026 \
@@ -291,7 +293,7 @@ enough for the high-field trajectories. For example:
 Then use the low-field result as the starting profile:
 
 ```bash
-python3 python/FBMC/fit_elph_canali.py \
+python3 ../python/FBMC/fit_elph_canali.py \
   --mesh bz.msh \
   --kernel electron_kernels_300K_2p5eV.csv \
   --base-params fit_elph_arora/best.yaml \
@@ -355,7 +357,7 @@ rate file that is physically inconsistent with the kernel.
 Rates can still be computed directly without keeping a kernel:
 
 ```bash
-./build/apps/elph.epm \
+./apps/elph.epm \
   -f bz.msh \
   -m Si \
   --carrier electron \
@@ -375,7 +377,7 @@ for the kernel workflow.
 Kernels and rates can also be written during one traversal:
 
 ```bash
-./build/apps/elph.epm \
+./apps/elph.epm \
   -f bz.msh \
   -m Si \
   --carrier electron \
@@ -399,7 +401,7 @@ kernel-reconstructed rate files should agree.
 FBMC consumes the ordinary rate CSV, not the kernel CSV:
 
 ```bash
-./build/apps/fbmc.epm \
+./apps/fbmc.epm \
   -f bz.msh \
   -p electron_rates.csv \
   -m Si \
@@ -483,7 +485,7 @@ seed for every run, which adds Monte Carlo variation to the comparison.
 Generate a hole rate file from the corresponding hole kernel, then run:
 
 ```bash
-./build/apps/fbmc.epm \
+./apps/fbmc.epm \
   -f bz.msh \
   -p hole_rates.csv \
   -m Si \
@@ -511,7 +513,7 @@ Impact ionization is enabled by default for electrons and configured
 independently from electron–phonon scattering:
 
 ```bash
-./build/apps/fbmc.epm \
+./apps/fbmc.epm \
   -f bz.msh \
   -p electron_rates.csv \
   -m Si \

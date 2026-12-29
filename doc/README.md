@@ -47,11 +47,13 @@ Install Git, CMake 3.15 or newer, a C++20 compiler with OpenMP support, and the 
 ```bash
 git clone https://github.com/RemiHelleboid/UltimateEPM.git
 cd UltimateEPM
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel 4
+mkdir build
+cd build
+cmake .. -DCMAKE_BUILD_TYPE=Release
+cmake --build . --parallel 4
 ```
 
-If Gmsh is installed outside the system search path, set `GMSH_DIR` to its installation prefix before configuring. Run the examples below from the repository root.
+If Gmsh is installed outside the system search path, set `GMSH_DIR` to its installation prefix before configuring. Stay in `build/` for the examples below.
 
 <details>
 <summary>Build options and tests</summary>
@@ -64,9 +66,9 @@ If Gmsh is installed outside the system search path, set `GMSH_DIR` to its insta
 | `ENABLE_MARCH_NATIVE` | ON | Optimize for the build machine's CPU |
 
 ```bash
-cmake -S . -B build -DENABLE_BUILD_TEST=ON
-cmake --build build --parallel 4
-(cd build && ctest --output-on-failure)
+cmake .. -DENABLE_BUILD_TEST=ON -DBUILD_TESTING=ON
+cmake --build . --parallel 4
+ctest --output-on-failure
 ```
 
 </details>
@@ -76,11 +78,11 @@ cmake --build build --parallel 4
 Sample 100 points along **L → Γ → X**. The path string uses `G` for Γ.
 
 ```bash
-./build/apps/EmpiricalPseudoPotentialMain \
-  -m Si -p LGX -b 8 -N 100 -n 10 -j 4 -r build/si
+./apps/EmpiricalPseudoPotentialMain \
+  -m Si -p LGX -b 8 -N 100 -n 10 -j 4 -r si
 ```
 
-Open `build/si/EPM_Si_nb_bands_8_path_LGX_size_basis_137.txt`. The header identifies the symmetry points. Each data row gives eight energies in eV at one k-point, with the valence band maximum set to zero. This example gives a gap of about **1.06 eV** along the sampled path.
+Open `si/EPM_Si_nb_bands_8_path_LGX_size_basis_137.txt`. The header identifies the symmetry points. Each data row gives eight energies in eV at one k-point, with the valence band maximum set to zero. This example gives a gap of about **1.06 eV** along the sampled path.
 
 To explore a different model, use `-d` to select a [silicon parameter set](../data/materials/Si/epm/). The path application also supports nonlocal corrections (`-C`) and spin–orbit coupling (`-S`) with suitable parameters.
 
@@ -89,18 +91,15 @@ To explore a different model, use `-d` to select a [silicon parameter set](../da
 Generate a Brillouin zone mesh, compute four valence and two conduction bands at its vertices, then integrate over the mesh. Keep the band counts consistent between the last two commands.
 
 ```bash
-(
-  cd build || exit 1
-  ./apps/bz_meshing.epm --mode conduction --level 0 --mesh 0.3 \
-    --bz-domain full --nogui -o bz_geometry.msh
-  ./apps/BandsOnBZ -f bz_geometry.msh -m Si -c 2 -v 4 -n 10 \
-    --bz-domain full -j 4 -o bz_bands.msh
-  ./apps/DOS_MeshBZ -f bz_bands.msh -m Si -c 2 -v 4 \
-    --bz-domain full -e 200 -j 4
-)
+./apps/bz_meshing.epm --mode conduction --level 0 --mesh 0.3 \
+  --bz-domain full --nogui -o bz_geometry.msh
+./apps/BandsOnBZ -f bz_geometry.msh -m Si -c 2 -v 4 -n 10 \
+  --bz-domain full -j 4 -o bz_bands.msh
+./apps/DOS_MeshBZ -f bz_bands.msh -m Si -c 2 -v 4 \
+  --bz-domain full -e 200 -j 4
 ```
 
-Inspect the energy fields in `build/bz_bands.msh` with Gmsh. The file `build/DOS_bz_bands.csv` contains an energy column and a density-of-states column for each band. This coarse mesh keeps the example fast. Refine the mesh and check convergence before using the values quantitatively.
+Inspect the energy fields in `bz_bands.msh` with Gmsh. The file `DOS_bz_bands.csv` contains an energy column and a density-of-states column for each band. This coarse mesh keeps the example fast. Refine the mesh and check convergence before using the values quantitatively.
 
 <details>
 <summary>Explore an isoenergy surface, silicon density of states and dielectric response</summary>
@@ -122,12 +121,12 @@ Advection–diffusion Monte Carlo (ADMC) advances each carrier by combining drif
 Track 10,000 electrons for 10 ps at 300 K in a uniform field of 1,000 V/cm along +x.
 
 ```bash
-./build/apps/admc_bulk.epm -p electron -N 10000 -T 300 \
+./apps/admc_bulk.epm -p electron -N 10000 -T 300 \
   --doping 1e16 --Ex 1000 -t 1e-11 --dt 1e-13 --seed 1234 \
-  --export-displacements -d build/admc_bulk
+  --export-displacements -d admc_bulk
 ```
 
-In `build/admc_bulk/observables.csv`, look for a **negative electron drift velocity** along x. Compare the three measured diffusion coefficients with the Einstein prediction $D = \mu k_B T / q$, about 0.0029 m²/s for this example. The command accepts fields in V/cm and reports them in V/m. Use `final_displacements.csv` to plot the spread of individual carriers.
+In `admc_bulk/observables.csv`, look for a **negative electron drift velocity** along x. Compare the three measured diffusion coefficients with the Einstein prediction $D = \mu k_B T / q$, about 0.0029 m²/s for this example. The command accepts fields in V/cm and reports them in V/m. Use `final_displacements.csv` to plot the spread of individual carriers.
 
 ### Full-band Monte Carlo
 
@@ -146,24 +145,24 @@ If you're fitting deformation potentials, export the scattering kernels once. Yo
 The device solvers couple particle transport to Poisson's equation. Start with the supplied **reverse-biased silicon PN junction** to run a short parabolic-band Monte Carlo (PBMC) calculation. The YAML file locates the device mesh relative to its own directory.
 
 ```bash
-./build/apps/device_pbmc.epm -c examples/PBMC/PN/pn_reverse.yaml \
+./apps/device_pbmc.epm -c ../examples/PBMC/PN/pn_reverse.yaml \
   --set simulation.final_time_s=1e-15 \
-  --set run.output_directory="$PWD/build/pn_test"
+  --set run.output_directory="$PWD/pn_test"
 ```
 
-This 1 fs run checks initialization and output. Inspect `device_history.csv` and `final_particle_state.csv` in `build/pn_test/`. Remove the time override to run the configured 10 ps simulation.
+This 1 fs run checks initialization and output. Inspect `device_history.csv` and `final_particle_state.csv` in `pn_test/`. Remove the time override to run the configured 10 ps simulation.
 
 ### PN junction with ADMC
 
 Reuse the same junction mesh, bias and contact settings with the ADMC solver. This short run advances the carriers for ten 1 fs steps and updates the electric field self-consistently.
 
 ```bash
-./build/apps/device_admc.epm -c examples/PBMC/PN/pn_reverse.yaml \
+./apps/device_admc.epm -c ../examples/PBMC/PN/pn_reverse.yaml \
   --set simulation.final_time_s=1e-14 --set simulation.time_step_s=1e-15 \
-  --set run.output_directory="$PWD/build/admc_pn"
+  --set run.output_directory="$PWD/admc_pn"
 ```
 
-Check `build/admc_pn/simulation_manifest.txt` for the run settings and `device_history.csv` for the time evolution. Both junction examples are short startup checks. For a comparison of the two models, choose a common physical duration and check time-step convergence for each solver.
+Check `admc_pn/simulation_manifest.txt` for the run settings and `device_history.csv` for the time evolution. Both junction examples are short startup checks. For a comparison of the two models, choose a common physical duration and check time-step convergence for each solver.
 
 ### More device examples
 
@@ -176,7 +175,7 @@ Check `build/admc_pn/simulation_manifest.txt` for the run settings and `device_h
 
 ## Applications
 
-Executables are in `build/apps/`. Use `--help` for the options supported by each application.
+Executables are in `apps/`. Use `--help` for the options supported by each application.
 
 | Transport model | Bulk | Self-consistent device |
 | --- | --- | --- |

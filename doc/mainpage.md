@@ -40,27 +40,32 @@ This project relies on these libraries:
 -   [OpenMP](https://www.openmp.org/)
 -   [tclap](http://tclap.sourceforge.net/)
 
-You will also need standard packages such as CMake, Make, a C++ compiler, etc.
-A **minimal installation** command would look like:  
-`sudo apt-get update && sudo apt-get install -y apt-utils cmake g++ libopenmpi-dev`
-
-If you don't have **Eigen** install on your system, the sources will be automatically fetched by CMake when you'll compile the project. You don't need to do anything. [Eigen Website](https://eigen.tuxfamily.org).
-
-The **tclap** library is headers-only and embedded in the sources of the project.
-You do not need to install it.
-
-You can install **GMSH** from sources straightforwardly :  
-Go wherever you want to install the library and run:  
-`git clone https://gitlab.onelab.info/gmsh/gmsh.git && cd gmsh && mkdir build && cd build && cmake -DCMAKE_BUILD_TYPE=Release -DENABLE_BUILD_SHARED=1 -DENABLE_PRIVATE_API=1 .. && make -j 8 shared && make install/fast && cd .. && rm -rf gmsh `  
-Find more informations on [GMSH Website](https://gmsh.info/).
+Use a C++20 compiler with OpenMP support. CMake downloads Eigen and the repository includes TCLAP.
 
 ### Compilation
 
-*    `git clone https://github.com/RemiHelleboid/EmpiricalPseudopotential.git`  
-*    `cd EmpiricalPseudopotential`  
-*    `mkdir build && cd build`  
-*    `cmake ..`  
-*    `make`  
+Clone the project and enter its directory.
+
+```bash
+git clone https://github.com/RemiHelleboid/UltimateEPM.git
+cd UltimateEPM
+```
+
+On Debian or Ubuntu, install Gmsh if needed.
+
+```bash
+bash utils/gmsh_install.sh
+source ~/.bashrc
+```
+
+Build UltimateEPM and run applications from `./apps/` inside the build directory.
+
+```bash
+mkdir build
+cd build
+cmake .. -DCMAKE_BUILD_TYPE=Release
+cmake --build . --parallel 4
+```
 
 ---
 
