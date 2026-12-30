@@ -1,7 +1,6 @@
 # UltimateEPM
 
-[![Build](https://github.com/RemiHelleboid/UltimateEPM/actions/workflows/ci_comp.yaml/badge.svg)](https://github.com/RemiHelleboid/UltimateEPM/actions/workflows/ci_comp.yaml)
-[![Unit tests](https://github.com/RemiHelleboid/UltimateEPM/actions/workflows/ci.yaml/badge.svg)](https://github.com/RemiHelleboid/UltimateEPM/actions/workflows/ci.yaml)
+[![Build and test](https://github.com/RemiHelleboid/UltimateEPM/actions/workflows/ci.yaml/badge.svg)](https://github.com/RemiHelleboid/UltimateEPM/actions/workflows/ci.yaml)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
 [![License](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
 

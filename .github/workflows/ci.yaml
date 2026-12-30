@@ -1,34 +1,30 @@
-name: CI Unit Tests
+name: Build and test
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
-
-    # MY CONTAINER AHAHAHAH
     container:
-      image: ghcr.io/remihelleboid/empirical-pp-ci:latest
+      # Docker Hub tag ci-gcc15-gmsh4.15.0
+      image: docker.io/remzerrr/ultimate_epm@sha256:07f2f86ce6f9c200b1c89fd7ce1c01c065216a4a6c1486e42309c95233d39867
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
-      - name: Configure (CMake)
-        run: |
-          cmake -S . -B build \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DENABLE_MPI_BUILD=ON \
-            -DENABLE_BUILD_TEST=ON
-
-      - name: Build
-        run: |
-          cmake --build build --config RelWithDebInfo -- -j"$(nproc)"
-
-      - name: Test
-        run: |
-          ctest --test-dir build --output-on-failure
+      - name: Configure, build and run CTest
+        run: bash utils/docker/check-ci.sh

@@ -86,16 +86,19 @@ The container and build directory are discarded on exit.
 
 ### 3. Publish to Docker Hub
 
-After validation succeeds, choose the repository visibility on Docker Hub.
-For anonymous pulls from GitHub Actions, use a public repository.
-Replace `YOUR_NAMESPACE` with your Docker Hub user or organization.
+Use the `ci-` tag prefix to distinguish toolchain images from application
+images in [remzerrr/ultimate_epm](https://hub.docker.com/r/remzerrr/ultimate_epm).
+Enter a Docker Hub access token with write permission at the password prompt.
+If Docker requires `sudo`, use it consistently for login, tag, push and logout.
 
 ```bash
-image=YOUR_NAMESPACE/ultimateepm-ci:gcc15-gmsh4.15.0
-docker login
+image=docker.io/remzerrr/ultimate_epm:ci-gcc15-gmsh4.15.0
+docker login -u remzerrr
 docker tag ultimateepm-ci:gcc15-gmsh4.15.0 "$image"
 docker push "$image"
+docker logout
 ```
 
-Record the SHA-256 digest printed by the push. Use the published image digest
-in the GitHub Actions job container when switching CI to the new toolchain.
+Record the SHA-256 digest printed by the push for the GitHub Actions job
+container. If the Docker Hub repository is private, configure pull credentials
+in GitHub Actions before switching the workflow to this image.

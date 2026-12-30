@@ -1,0 +1,31 @@
+FROM ubuntu:26.04
+
+LABEL org.opencontainers.image.source="https://github.com/RemiHelleboid/UltimateEPM" \
+      org.opencontainers.image.description="UltimateEPM CI toolchain with GCC 15, MPI and Gmsh"
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        gcc-15 g++-15 libopenmpi-dev openmpi-bin libblas-dev liblapack-dev \
+        ninja-build pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV CC=gcc-15 CXX=g++-15
+ARG JOBS=4
+ARG GMSH_REF=gmsh_4_15_0
+COPY gmsh_install.sh /tmp/gmsh_install.sh
+RUN DEBIAN_FRONTEND=noninteractive HOME=/opt JOBS="$JOBS" GMSH_REF="$GMSH_REF" bash /tmp/gmsh_install.sh \
+    && rm -f /tmp/gmsh_install.sh /opt/.bashrc \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV GMSH_ROOT=/opt/software/usr/local
+ENV GMSH_INC=${GMSH_ROOT}/include \
+    GMSH_LIB=${GMSH_ROOT}/lib \
+    CMAKE_PREFIX_PATH=${GMSH_ROOT} \
+    LD_LIBRARY_PATH=${GMSH_ROOT}/lib \
+    PYTHONPATH=${GMSH_ROOT}/lib
+
+RUN "$CXX" --version && cmake --version && mpicxx --showme:version \
+    && python3 -c "import gmsh; print('Gmsh', gmsh.__version__)"
+
+WORKDIR /workspace
+CMD ["bash"]
