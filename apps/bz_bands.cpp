@@ -1,5 +1,5 @@
 /**
- * @file compute_bands_on_bz_mesh.cpp
+ * @file bz_bands.cpp
  * @author remzerrr (remi.helleboid@gmail.com)
  * @brief
  * @version 0.1
@@ -263,10 +263,10 @@ PbmcBandData evaluate_pbmc_bands(const MeshBZ&                          mesh,
                                  double                                 conductionEdge,
                                  int                                    numberThreads) {
     if (material.m_electron_valleys.size() != 6 || material.m_hole_bands.size() != 2) {
-        throw std::runtime_error("BandsOnBZ PBMC overlay expects six electron valleys and two hole bands.");
+        throw std::runtime_error("bz_bands.epm PBMC overlay expects six electron valleys and two hole bands.");
     }
     if (material.m_hole_bands[0].name() != "heavy_hole" || material.m_hole_bands[1].name() != "light_hole") {
-        throw std::runtime_error("BandsOnBZ PBMC overlay expects heavy_hole followed by light_hole.");
+        throw std::runtime_error("bz_bands.epm PBMC overlay expects heavy_hole followed by light_hole.");
     }
 
     PbmcBandData result;

@@ -36,12 +36,14 @@ COPY --from=source --chown=ubuntu:ubuntu /UltimateEPM /opt/UltimateEPM
 RUN mkdir /opt/UltimateEPM/build && chown ubuntu:ubuntu /opt/UltimateEPM/build
 USER ubuntu
 WORKDIR /opt/UltimateEPM
+# Older UEPM_REF revisions still build the band application under its original name.
 RUN python3 -c "import gmsh, numpy, scipy, matplotlib, pandas, yaml" \
     && cd build \
     && cmake .. -DCMAKE_BUILD_TYPE=Release -DENABLE_MARCH_NATIVE=OFF \
         -DENABLE_MPI_BUILD=ON -DENABLE_BUILD_TEST=ON -DBUILD_TESTING=ON \
     && cmake --build . --parallel "$JOBS" \
-    && ./apps/EmpiricalPseudoPotentialMain -m Si -p LGX -b 8 -N 100 -n 10 -j 1 -r /tmp/si \
+    && if [ ! -x ./apps/epm_bands.epm ]; then ln -s EmpiricalPseudoPotentialMain ./apps/epm_bands.epm; fi \
+    && ./apps/epm_bands.epm -m Si -p LGX -b 8 -N 100 -n 10 -j 1 -r /tmp/si \
     && grep -q '^# NBands 8$' /tmp/si/EPM_Si_nb_bands_8_path_LGX_size_basis_137.txt \
     && rm -rf /tmp/si
 

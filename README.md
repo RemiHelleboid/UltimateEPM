@@ -61,7 +61,7 @@ Stay in `build/` for the examples below.
 Sample 100 points along **L → Γ → X**. The path string uses `G` for Γ.
 
 ```bash
-./apps/EmpiricalPseudoPotentialMain \
+./apps/epm_bands.epm \
   -m Si -p LGX -b 8 -N 100 -n 10 -j 4 -r si
 ```
 
@@ -69,16 +69,32 @@ Open `si/EPM_Si_nb_bands_8_path_LGX_size_basis_137.txt`. The header identifies t
 
 To explore a different model, use `-d` to select a [silicon parameter set](data/materials/Si/epm/). The path application also supports nonlocal corrections (`-C`) and spin–orbit coupling (`-S`) with suitable parameters.
 
+### Band edges and valley properties
+
+From `build/`, compute sampled band gaps and fit effective masses and Kane nonparabolicity at the conduction minimum along Γ–X.
+
+```bash
+./apps/epm_properties.epm -m Si -d local-cohen -j 4 -o properties.csv
+```
+
+The default `--mode both` passes the sampled Δ minimum directly to the valley fit.
+Use `--mode edges` for gaps and extrema alone, or `--mode valley --k0 0.85,0,0`
+to fit a specified center in reduced coordinates. Valley-only mode defaults to
+`0.85,0,0`. An explicit `--k0` also overrides the fit center in combined mode.
+Use `--band` for the zero-based fit index and `-b` / `--nbands` for the number
+of bands in the edge search. The Python EPM fitter reads one
+`properties_XXXX.csv` per band evaluation.
+
 ## Density of states
 
 Generate a Brillouin zone mesh, compute four valence and two conduction bands at its vertices, then integrate over the mesh. Keep the band counts consistent between the last two commands.
 
 ```bash
-./apps/bz_meshing.epm --mode conduction --level 0 --mesh 0.3 \
+./apps/bz_mesh.epm --mode conduction --level 0 --mesh 0.3 \
   --bz-domain full --nogui -o bz_geometry.msh
-./apps/BandsOnBZ -f bz_geometry.msh -m Si -c 2 -v 4 -n 10 \
+./apps/bz_bands.epm -f bz_geometry.msh -m Si -c 2 -v 4 -n 10 \
   --bz-domain full -j 4 -o bz_bands.msh
-./apps/DOS_MeshBZ -f bz_bands.msh -m Si -c 2 -v 4 \
+./apps/bz_dos.epm -f bz_bands.msh -m Si -c 2 -v 4 \
   --bz-domain full -e 200 -j 4
 ```
 
@@ -104,7 +120,7 @@ Advection–diffusion Monte Carlo (ADMC) advances each carrier by combining drif
 Track 10,000 electrons for 10 ps at 300 K in a uniform field of 1,000 V/cm along +x.
 
 ```bash
-./apps/admc_bulk.epm -p electron -N 10000 -T 300 \
+./apps/bulk_admc.epm -p electron -N 10000 -T 300 \
   --doping 1e16 --Ex 1000 -t 1e-11 --dt 1e-13 --seed 1234 \
   --export-displacements -d admc_bulk
 ```
@@ -113,7 +129,7 @@ In `admc_bulk/observables.csv`, look for a **negative electron drift velocity** 
 
 ### Full-band Monte Carlo
 
-For full-band Monte Carlo (FBMC), start with a mesh containing band energies and gradients. Use `elph.epm` to compute electron–phonon scattering rates, then pass the rates and mesh to `fbmc.epm`. Keep the carrier type, temperature and band selection consistent across stages.
+For full-band Monte Carlo (FBMC), start with a mesh containing band energies and gradients. Use `scattering_elph_fbmc.epm` to compute electron–phonon scattering rates, then pass the rates and mesh to `bulk_fbmc.epm`. Keep the carrier type, temperature and band selection consistent across stages.
 
 If you're fitting deformation potentials, export the scattering kernels once. You can then change the deformation potential parameters and regenerate rates without repeating the search for final states.
 
@@ -162,21 +178,22 @@ Executables are in `apps/`. Use `--help` for the options supported by each appli
 
 | Transport model                 | Bulk            | Self-consistent device |
 | ------------------------------- | --------------- | ---------------------- |
-| Full-band Monte Carlo           | `fbmc.epm`      | `device_fbmc.epm`      |
-| Parabolic-band Monte Carlo      | `pbmc.epm`      | `device_pbmc.epm`      |
-| Advection–diffusion Monte Carlo | `admc_bulk.epm` | `device_admc.epm`      |
+| Full-band Monte Carlo           | `bulk_fbmc.epm` | `device_fbmc.epm`      |
+| Parabolic-band Monte Carlo      | `bulk_pbmc.epm` | `device_pbmc.epm`      |
+| Advection–diffusion Monte Carlo | `bulk_admc.epm` | `device_admc.epm`      |
 | Hybrid PBMC/FBMC                | —               | `device_hbmc.epm`      |
 | Mixed method Monte Carlo        | —               | `device_mmmc.epm`      |
 
-| Calculation                                        | Executables                        |
-| -------------------------------------------------- | ---------------------------------- |
-| Band structure along a symmetry path               | `EmpiricalPseudoPotentialMain`     |
-| Brillouin zone meshing and band energies           | `bz_meshing.epm`, `BandsOnBZ`      |
-| Band edges and valley fitting                      | `epm_band_edges`, `epm_valley_fit` |
-| Eigenstates on original and shifted k-point meshes | `fullstates.epm`                   |
-| Density of states and dielectric response          | `DOS_MeshBZ`, `epsilon.epm` (MPI)  |
-| Electron–phonon scattering and impact ionization   | `elph.epm`, `impact_io.epm`        |
-| Parabolic-band scattering rates                    | `pbmc_rates`                       |
+| Calculation | Executables |
+| --- | --- |
+| Band structure along a symmetry path | `epm_bands.epm` |
+| Brillouin zone meshing and band energies | `bz_mesh.epm`, `bz_bands.epm` |
+| Band edges and valley fitting | `epm_properties.epm` |
+| Eigenstates on original and shifted k-point meshes | `epm_eigenstates.epm` |
+| Density of states and dielectric response | `bz_dos.epm`, `epm_dielectric.epm` (MPI) |
+| Full-band electron–phonon scattering | `scattering_elph_fbmc.epm` |
+| Parabolic-band electron–phonon scattering | `scattering_elph_pbmc.epm` |
+| Microscopic impact ionization (experimental, rate calculation incomplete) | `scattering_impact.epm` |
 
 ## Materials
 

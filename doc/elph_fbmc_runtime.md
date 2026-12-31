@@ -9,8 +9,8 @@ It is intentionally organized around *why* each runtime step exists. For the
 precise list of command-line options, use:
 
 ```bash
-./apps/elph.epm --help
-./apps/fbmc.epm --help
+./apps/scattering_elph_fbmc.epm --help
+./apps/bulk_fbmc.epm --help
 ```
 
 ## The three runtime artifacts
@@ -69,7 +69,7 @@ this same convention.
 Kernel generation is the expensive step. A typical electron command is:
 
 ```bash
-./apps/elph.epm \
+./apps/scattering_elph_fbmc.epm \
   -f bz.msh \
   -m Si \
   --carrier electron \
@@ -86,7 +86,7 @@ Kernel generation is the expensive step. A typical electron command is:
 For holes:
 
 ```bash
-./apps/elph.epm \
+./apps/scattering_elph_fbmc.epm \
   -f bz.msh \
   -m Si \
   --carrier hole \
@@ -140,7 +140,7 @@ Use a window large enough for both:
 A small window is useful for quick validation, but a production FBMC run can
 leave that range under a strong field.
 
-`fbmc.epm --maxenergy` is a strict validity boundary for the supplied rate
+`bulk_fbmc.epm --maxenergy` is a strict validity boundary for the supplied rate
 data. FBMC does not clamp carrier energies and does not extrapolate rates above
 this boundary. If a carrier exceeds it, that carrier is discarded, a warning
 is printed, and the remaining ensemble continues. The resulting observables
@@ -177,12 +177,12 @@ selected directly:
 `--phonon-params-file` and `--phonon-params` are mutually exclusive. The
 external file must still declare the selected material (for example
 `material: Si`), `model: electron_phonon`, and a `parameter_set` label. Both
-`elph.epm` and `fbmc.epm` support this option.
+`scattering_elph_fbmc.epm` and `bulk_fbmc.epm` support this option.
 
 After editing `A`, `B`, or `energy-threshold`, reconstruct the rates with:
 
 ```bash
-./apps/elph.epm \
+./apps/scattering_elph_fbmc.epm \
   -f bz.msh \
   -m Si \
   --carrier electron \
@@ -208,7 +208,7 @@ command writes the reconstructed rate CSV and then continues to the electron
 diagnostic, MRTA mobility and `--plot` workflow:
 
 ```bash
-./apps/elph.epm \
+./apps/scattering_elph_fbmc.epm \
   -f bz.msh \
   -m Si \
   --carrier electron \
@@ -262,11 +262,11 @@ values because low-field mobility does not constrain them reliably. Use
 `--evaluate-only` to evaluate the starting profile without optimization.
 
 The fitting directory contains `best.yaml`, a per-evaluation `history.csv`,
-the complete `elph.epm` logs, and `run_manifest.json` with SHA-256 hashes of
+the complete `scattering_elph_fbmc.epm` logs, and `run_manifest.json` with SHA-256 hashes of
 the mesh, profiles, and kernels. High-field FBMC data should be used in a
 separate second stage to fit the energy dependence and threshold.
 
-The fitter loads four valence bands by default because `elph.epm` solves the
+The fitter loads four valence bands by default because `scattering_elph_fbmc.epm` solves the
 intrinsic Fermi level before evaluating MRTA mobility. Kernel generation,
 fitting, and manual validation should use the same band counts. The kernel
 energy window may be larger than the MRTA fitting window; it only needs to
@@ -279,7 +279,7 @@ After the low-field fit, generate a 300 K kernel with an energy window large
 enough for the high-field trajectories. For example:
 
 ```bash
-./apps/elph.epm \
+./apps/scattering_elph_fbmc.epm \
   -f bz.msh -m Si \
   --carrier electron \
   --phonon-params remi-2026 \
@@ -357,7 +357,7 @@ rate file that is physically inconsistent with the kernel.
 Rates can still be computed directly without keeping a kernel:
 
 ```bash
-./apps/elph.epm \
+./apps/scattering_elph_fbmc.epm \
   -f bz.msh \
   -m Si \
   --carrier electron \
@@ -377,7 +377,7 @@ for the kernel workflow.
 Kernels and rates can also be written during one traversal:
 
 ```bash
-./apps/elph.epm \
+./apps/scattering_elph_fbmc.epm \
   -f bz.msh \
   -m Si \
   --carrier electron \
@@ -401,7 +401,7 @@ kernel-reconstructed rate files should agree.
 FBMC consumes the ordinary rate CSV, not the kernel CSV:
 
 ```bash
-./apps/fbmc.epm \
+./apps/bulk_fbmc.epm \
   -f bz.msh \
   -p electron_rates.csv \
   -m Si \
@@ -485,7 +485,7 @@ seed for every run, which adds Monte Carlo variation to the comparison.
 Generate a hole rate file from the corresponding hole kernel, then run:
 
 ```bash
-./apps/fbmc.epm \
+./apps/bulk_fbmc.epm \
   -f bz.msh \
   -p hole_rates.csv \
   -m Si \
@@ -513,7 +513,7 @@ Impact ionization is enabled by default for electrons and configured
 independently from electron–phonon scattering:
 
 ```bash
-./apps/fbmc.epm \
+./apps/bulk_fbmc.epm \
   -f bz.msh \
   -p electron_rates.csv \
   -m Si \
@@ -550,11 +550,11 @@ Use `--disable-impact-ionization` for a phonon-only electron run.
 
 ## Useful optional outputs
 
-`fbmc.epm --export-history` writes per-particle histories. This is valuable for
+`bulk_fbmc.epm --export-history` writes per-particle histories. This is valuable for
 debugging individual trajectories but can create many large CSV files, so it is
 disabled by default.
 
-`fbmc.epm --test-elph` runs an electron–phonon diagnostic before transport.
+`bulk_fbmc.epm --test-elph` runs an electron–phonon diagnostic before transport.
 It is useful during model development but adds work and is unnecessary for
 routine sweeps.
 

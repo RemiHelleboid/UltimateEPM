@@ -36,7 +36,7 @@ docker run --rm -it ultimateepm:latest
 The shell starts in `/opt/UltimateEPM/build`. Applications are in `./apps/`.
 
 ```bash
-./apps/EmpiricalPseudoPotentialMain -m Si -p LGX -b 8 -N 100 -n 10 -j 4 -r si
+./apps/epm_bands.epm -m Si -p LGX -b 8 -N 100 -n 10 -j 4 -r si
 ctest --output-on-failure
 ```
 
@@ -48,7 +48,7 @@ To keep the silicon results, run the following from the host.
 ```bash
 mkdir -p results
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/results:/results" \
-    ultimateepm:latest ./apps/EmpiricalPseudoPotentialMain \
+    ultimateepm:latest ./apps/epm_bands.epm \
     -m Si -p LGX -b 8 -N 100 -n 10 -j 4 -r /results/si
 ```
 

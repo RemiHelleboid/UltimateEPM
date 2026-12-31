@@ -1,5 +1,5 @@
 /**
- * @file admc_device.cpp
+ * @file device_admc.cpp
  * @brief Self-consistent ADMC device simulation executable.
  */
 

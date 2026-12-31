@@ -10,7 +10,7 @@ Start from the repository root. The mesh generator needs the `gmsh` and
 mkdir -p build
 cd build
 cmake ..
-cmake --build . --target bz_meshing.epm BandsOnBZ elph.epm device_hbmc.epm -j4
+cmake --build . --target bz_mesh.epm bz_bands.epm scattering_elph_fbmc.epm device_hbmc.epm -j4
 ```
 
 ## Run each stage by hand
@@ -31,20 +31,20 @@ python3 "$project_dir/python/PBMC/pn_generator.py" pn_2d.msh \
   --contact-doping-length 0.015 --contact-doping-level 1e17 --no-plot
 
 # 2. Generate the silicon Brillouin-zone mesh.
-"bz_meshing.epm" --mode conduction --level 0 --mesh 0.1 \
+"bz_mesh.epm" --mode conduction --level 0 --mesh 0.1 \
   --bz-domain full --nogui -o bz_geometry.msh
 
 # 3. Compute two conduction and two valence bands on that mesh.
-"BandsOnBZ" -f bz_geometry.msh -m Si -c 2 -v 2 -n 10 \
+"bz_bands.epm" -f bz_geometry.msh -m Si -c 2 -v 2 -n 10 \
   --bz-domain full -j 8 -w -o bz_bands.msh
 
 # 4. Generate the electron–phonon rate table for conduction bands.
-"elph.epm" -f bz_bands.msh -m Si --carrier electron -c 2 -v 0 \
+"scattering_elph_fbmc.epm" -f bz_bands.msh -m Si --carrier electron -c 2 -v 0 \
   --phonon-params fischetti --bz-domain full -T 300 -E 0.5 -j 8 -w \
   --rates-only --skip-mesh-vtk --export-rates --rates-out electron_rates.csv
 
 # 5. Generate the hole–phonon rate table for valence bands.
-"elph.epm" -f bz_bands.msh -m Si --carrier hole -c 0 -v 2 \
+"scattering_elph_fbmc.epm" -f bz_bands.msh -m Si --carrier hole -c 0 -v 2 \
   --phonon-params fischetti --bz-domain full -T 300 -E 0.5 -j 8 -w \
   --rates-only --skip-mesh-vtk --export-rates --rates-out hole_rates.csv
 

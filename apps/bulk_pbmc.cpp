@@ -1,5 +1,5 @@
 /**
- * @file pbmc_bulk.cpp
+ * @file bulk_pbmc.cpp
  * @author remzerrr (remi.helleboid@gmail.com)
  * @brief
  * @version 0.1

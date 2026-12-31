@@ -1,5 +1,5 @@
 /**
- * @file pbmc_rates.cpp
+ * @file scattering_elph_pbmc.cpp
  * @brief Export analytical PBMC electron/hole phonon scattering rates vs energy.
  */
 

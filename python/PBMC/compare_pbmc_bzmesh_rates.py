@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Compare analytical PBMC phonon rates with BZ_MESH/FBMC phonon rates.
 
-The script can generate PBMC rates by calling build/apps/pbmc_rates, then
+The script can generate PBMC rates by calling build/apps/scattering_elph_pbmc.epm, then
 optionally merge them with an existing BZ_MESH rates-vs-energy CSV produced by
-elph.epm. It writes a compact comparison CSV and, when matplotlib is available,
+scattering_elph_fbmc.epm. It writes a compact comparison CSV and, when matplotlib is available,
 a log-scale PNG plot.
 """
 
@@ -24,7 +24,7 @@ def parse_args() -> argparse.Namespace:
     root = repo_root()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pbmc-rates", type=Path, help="Existing PBMC rates CSV.")
-    parser.add_argument("--bzmesh-rates", type=Path, help="BZ_MESH rates-vs-energy CSV from elph.epm.")
+    parser.add_argument("--bzmesh-rates", type=Path, help="BZ_MESH rates-vs-energy CSV from scattering_elph_fbmc.epm.")
     parser.add_argument("--out-prefix", type=Path, default=root / "rate_model_comparison")
     parser.add_argument("--build-dir", type=Path, default=root / "build")
     parser.add_argument("--material", default="Si")
@@ -54,9 +54,9 @@ def read_table(filename: Path) -> list[dict[str, float]]:
 
 
 def run_pbmc_export(args: argparse.Namespace, output_file: Path) -> None:
-    exe = args.build_dir / "apps" / "pbmc_rates"
+    exe = args.build_dir / "apps" / "scattering_elph_pbmc.epm"
     if not exe.exists():
-        raise FileNotFoundError(f"{exe} does not exist. Build target pbmc_rates first.")
+        raise FileNotFoundError(f"{exe} does not exist. Build target scattering_elph_pbmc.epm first.")
     output_file.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         str(exe),

@@ -2,9 +2,8 @@
 """Fit local EPM form factors by driving the C++ EPM analysis apps.
 
 The script edits a generated EPM YAML parameter set, runs:
-  - epm_band_edges for gap and valley-position targets
-  - epm_valley_fit for effective masses and Kane non-parabolicity
-  - optionally epsilon.epm for the optical dielectric function
+  - epm_properties.epm for gaps, valley position, effective masses and Kane non-parabolicity
+  - optionally epm_dielectric.epm for the optical dielectric function
 
 Then it minimizes a weighted normalized least-squares score.
 """
@@ -112,7 +111,7 @@ def parse_args() -> argparse.Namespace:
         "--nonlocal",
         dest="enable_nonlocal",
         action="store_true",
-        help="Enable nonlocal EPM corrections in epm_band_edges, epm_valley_fit, and epsilon.epm.",
+        help="Enable nonlocal EPM corrections in epm_properties.epm and epm_dielectric.epm.",
     )
     parser.add_argument(
         "--metrics",
@@ -124,7 +123,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--nearest-neighbors", type=int, default=10)
     parser.add_argument("--delta-samples", type=int, default=401)
     parser.add_argument("--band", type=int, default=4)
-    parser.add_argument("--k0", default="0.85,0,0")
+    parser.add_argument("--k0", help="Override the sampled Delta minimum for the valley fit (kx,ky,kz).")
     parser.add_argument("--mass-radius", type=float, default=0.01)
     parser.add_argument("--mass-shells", type=int, default=10)
     parser.add_argument("--alpha-radius", type=float, default=0.05)
@@ -152,7 +151,7 @@ def parse_args() -> argparse.Namespace:
         "--epsilon-bz-sampling",
         choices=["full", "q100-octant", "fcc-ibz", "1", "8", "48"],
         default="full",
-        help="BZ sampling mode passed to epsilon.epm.",
+        help="BZ sampling mode passed to epm_dielectric.epm.",
     )
     parser.add_argument("--epsilon-nkx", type=int, default=8)
     parser.add_argument("--epsilon-nky", type=int, default=8)
@@ -168,12 +167,12 @@ def parse_args() -> argparse.Namespace:
         "--epsilon-mpi-ranks",
         type=int,
         default=1,
-        help="Number of MPI ranks for epsilon.epm. Use 1 for serial.",
+        help="Number of MPI ranks for epm_dielectric.epm. Use 1 for serial.",
     )
     parser.add_argument(
         "--epsilon-mpi-runner",
         default="auto",
-        help="MPI launcher for epsilon.epm. 'auto' prefers /usr/bin/mpirun when available.",
+        help="MPI launcher for epm_dielectric.epm. 'auto' prefers /usr/bin/mpirun when available.",
     )
     parser.add_argument(
         "--epsilon-mpi-extra-args",
@@ -505,7 +504,7 @@ def resolve_mpi_runner(runner: str) -> str:
 def epsilon_command(args: argparse.Namespace, work_set: str, epsilon_prefix: Path) -> list[str]:
     build_apps = Path(args.build_dir) / "apps"
     command = [
-        str(build_apps / "epsilon.epm"),
+        str(build_apps / "epm_dielectric.epm"),
         "--material",
         args.material,
         "--epm-set",
@@ -554,42 +553,17 @@ def measure_bands(
     output_dir: Path,
     iteration: int,
 ) -> dict[str, float]:
-    edges_csv = output_dir / f"edges_{iteration:04d}.csv"
-    valley_csv = output_dir / f"valley_{iteration:04d}.csv"
-    build_apps = Path(args.build_dir) / "apps"
-
-    edges_command = [
-        str(build_apps / "epm_band_edges"),
+    properties_csv = output_dir / f"properties_{iteration:04d}.csv"
+    command = [
+        str(Path(args.build_dir) / "apps" / "epm_properties.epm"),
         "--material",
         args.material,
         "--epm-set",
         work_set,
-        "--nthreads",
-        str(args.nthreads),
-        "--nearestNeighbors",
-        str(args.nearest_neighbors),
         "--delta-samples",
         str(args.delta_samples),
-        "--out",
-        str(edges_csv),
-    ]
-    if args.enable_nonlocal:
-        edges_command.append("--nonlocal-correction")
-    run_command(edges_command, REPO_ROOT)
-
-    edges = read_quantity_csv(edges_csv)
-    k_delta = as_float(edges, "delta_cbm_kx_reduced")
-
-    valley_command = [
-        str(build_apps / "epm_valley_fit"),
-        "--material",
-        args.material,
-        "--epm-set",
-        work_set,
         "--band",
         str(args.band),
-        "--k0",
-        f"{k_delta},0,0",
         "--mass-radius",
         str(args.mass_radius),
         "--mass-shells",
@@ -605,25 +579,27 @@ def measure_bands(
         "--nearestNeighbors",
         str(args.nearest_neighbors),
         "--out",
-        str(valley_csv),
+        str(properties_csv),
     ]
     if args.enable_nonlocal:
-        valley_command.append("--nonlocal-correction")
-    run_command(valley_command, REPO_ROOT)
+        command.append("--nonlocal-correction")
+    if args.k0 is not None:
+        command.extend(["--k0", args.k0])
+    run_command(command, REPO_ROOT)
 
-    valley = read_quantity_csv(valley_csv)
-    masses = sorted([as_float(valley, "m1_m0"), as_float(valley, "m2_m0"), as_float(valley, "m3_m0")])
+    properties = read_quantity_csv(properties_csv)
+    masses = sorted(as_float(properties, key) for key in ("m1_m0", "m2_m0", "m3_m0"))
     return {
-        "indirect_gap_eV": as_float(edges, "indirect_gap_eV"),
-        "gamma_gap_eV": as_float(edges, "gamma_gap_eV"),
-        "delta_k": k_delta,
-        "x_cbm_rel_vbm_eV": as_float(edges, "x_cbm_rel_vbm_eV"),
-        "l_cbm_rel_vbm_eV": as_float(edges, "l_cbm_rel_vbm_eV"),
+        "indirect_gap_eV": as_float(properties, "indirect_gap_eV"),
+        "gamma_gap_eV": as_float(properties, "gamma_gap_eV"),
+        "delta_k": as_float(properties, "delta_cbm_kx_reduced"),
+        "x_cbm_rel_vbm_eV": as_float(properties, "x_cbm_rel_vbm_eV"),
+        "l_cbm_rel_vbm_eV": as_float(properties, "l_cbm_rel_vbm_eV"),
         "mt_m0": 0.5 * (masses[0] + masses[1]),
         "ml_m0": masses[2],
-        "alpha_eV_inv": as_float(valley, "non_parabolicity_eV_inv"),
-        "mass_rms_error_meV": as_float(valley, "mass_rms_error_meV"),
-        "alpha_rms_error_meV": as_float(valley, "alpha_rms_error_meV"),
+        "alpha_eV_inv": as_float(properties, "non_parabolicity_eV_inv"),
+        "mass_rms_error_meV": as_float(properties, "mass_rms_error_meV"),
+        "alpha_rms_error_meV": as_float(properties, "alpha_rms_error_meV"),
     }
 
 
@@ -642,7 +618,7 @@ def measure_epsilon(
         if not path.name.endswith("_kpoints.csv")
     )
     if not spectra:
-        raise RuntimeError(f"epsilon.epm did not write a spectrum for prefix {epsilon_prefix}")
+        raise RuntimeError(f"epm_dielectric.epm did not write a spectrum for prefix {epsilon_prefix}")
     return score_epsilon_features(args, spectra[0])
 
 

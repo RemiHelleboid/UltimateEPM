@@ -3,7 +3,7 @@
 
 The expensive, deformation-potential-independent kernel must already exist for
 each fitted temperature. This script writes temporary electron-phonon YAML
-profiles, runs elph.epm with each kernel, extracts the isotropic MRTA mobility,
+profiles, runs scattering_elph_fbmc.epm with each kernel, extracts the isotropic MRTA mobility,
 and minimizes logarithmic mobility error.
 
 The default fit adjusts only the zero-energy acoustic and optical strengths.
@@ -49,7 +49,7 @@ class KernelInput:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--exe", type=Path, default=REPO_ROOT / "build/apps/elph.epm")
+    parser.add_argument("--exe", type=Path, default=REPO_ROOT / "build/apps/scattering_elph_fbmc.epm")
     parser.add_argument("--mesh", type=Path, required=True)
     parser.add_argument(
         "--kernel",
@@ -378,7 +378,7 @@ def run_elph(
     log_path.write_text(completed.stdout, encoding="utf-8")
     if completed.returncode != 0:
         raise RuntimeError(
-            f"elph.epm failed at {kernel.temperature_K:g} K; see {log_path}"
+            f"scattering_elph_fbmc.epm failed at {kernel.temperature_K:g} K; see {log_path}"
         )
     match = MOBILITY_PATTERN.search(completed.stdout)
     if not match:

@@ -638,7 +638,7 @@ when forming the uniform energy grid.
 
 == Device YAML Configuration
 
-The `device_PBMC.epm` executable is configured primarily through YAML. The
+The `device_pbmc.epm` executable is configured primarily through YAML. The
 command-line interface intentionally contains only configuration-file
 selection, repeatable overrides, configuration generation, help, and version
 reporting.
@@ -646,13 +646,13 @@ reporting.
 A complete configuration template is generated with:
 
 ```sh
-device_PBMC.epm --write-config config.yaml
+device_pbmc.epm --write-config config.yaml
 ```
 
 A simulation is run with:
 
 ```sh
-device_PBMC.epm --config config.yaml
+device_pbmc.epm --config config.yaml
 ```
 
 Any scalar YAML value can be overridden without editing the file. Both
@@ -660,7 +660,7 @@ Any scalar YAML value can be overridden without editing the file. Both
 `--set` may be repeated:
 
 ```sh
-device_PBMC.epm --config config.yaml \
+device_pbmc.epm --config config.yaml \
   --set run.threads=8 \
   --set contacts.voltages_V.cathode=30 \
   --set simulation.final_time_s=2e-12

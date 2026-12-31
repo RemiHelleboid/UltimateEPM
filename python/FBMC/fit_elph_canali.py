@@ -56,8 +56,8 @@ KERNEL_HEADER = [
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--elph-exe", type=Path, default=REPO_ROOT / "build/apps/elph.epm")
-    parser.add_argument("--fbmc-exe", type=Path, default=REPO_ROOT / "build/apps/fbmc.epm")
+    parser.add_argument("--elph-exe", type=Path, default=REPO_ROOT / "build/apps/scattering_elph_fbmc.epm")
+    parser.add_argument("--fbmc-exe", type=Path, default=REPO_ROOT / "build/apps/bulk_fbmc.epm")
     parser.add_argument("--mesh", required=True, type=Path)
     parser.add_argument("--kernel", required=True, type=Path, help="Reusable electron kernel at --temperature.")
     parser.add_argument(

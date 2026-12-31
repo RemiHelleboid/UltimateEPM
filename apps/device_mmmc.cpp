@@ -1,5 +1,5 @@
 /**
- * @file mmmc_device.cpp
+ * @file device_mmmc.cpp
  * @brief Self-consistent Mixed Method Monte Carlo device simulation.
  */
 

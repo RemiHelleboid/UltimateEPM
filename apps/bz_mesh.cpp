@@ -1,5 +1,5 @@
 /**
- * @file bz_meshing.cpp
+ * @file bz_mesh.cpp
  * @brief FCC IBZ/BZ mesher with symmetry-exact full-BZ construction.
  *
  * Key properties:

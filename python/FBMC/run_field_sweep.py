@@ -30,12 +30,12 @@ def parse_args() -> argparse.Namespace:
         description="Run a bulk FBMC electric-field sweep and extract low-field mobility."
     )
 
-    parser.add_argument("--exe", required=True, type=Path, help="Path to fbmc.epm.")
+    parser.add_argument("--exe", required=True, type=Path, help="Path to bulk_fbmc.epm.")
     parser.add_argument(
         "--mesh",
         required=True,
         type=Path,
-        help="BZ mesh and band-energy .msh file passed to fbmc.epm.",
+        help="BZ mesh and band-energy .msh file passed to bulk_fbmc.epm.",
     )
     parser.add_argument(
         "--phonon-rates",
@@ -44,23 +44,23 @@ def parse_args() -> argparse.Namespace:
         help="CSV file with full-band phonon scattering rates. If omitted, auto-detect in the current directory.",
     )
     parser.add_argument("--outdir", required=True, type=Path, help="Sweep output directory.")
-    parser.add_argument("--material", default="Si", help="Material symbol passed to fbmc.epm.")
+    parser.add_argument("--material", default="Si", help="Material symbol passed to bulk_fbmc.epm.")
     parser.add_argument(
         "--bz-domain",
         choices=("full", "octant"),
         default="full",
-        help="Stored Brillouin-zone domain used by fbmc.epm.",
+        help="Stored Brillouin-zone domain used by bulk_fbmc.epm.",
     )
     parser.add_argument(
         "--phonon-params",
         default=None,
-        help="Electron-phonon parameter set passed to fbmc.epm, e.g. kamakura, michaillat, or fischetti.",
+        help="Electron-phonon parameter set passed to bulk_fbmc.epm, e.g. kamakura, michaillat, or fischetti.",
     )
     parser.add_argument(
         "--phonon-params-file",
         type=Path,
         default=None,
-        help="Explicit electron-phonon YAML profile passed to fbmc.epm.",
+        help="Explicit electron-phonon YAML profile passed to bulk_fbmc.epm.",
     )
     parser.add_argument(
         "--fields",
@@ -187,7 +187,7 @@ def detect_phonon_rates_file(directory: Path) -> Path:
     if not matches:
         raise FileNotFoundError(
             f"No phonon-rate CSV was provided and no matching file was found in {directory}. "
-            "Pass --phonon-rates or generate phonon_rates.csv with elph.epm --export-rates."
+            "Pass --phonon-rates or generate phonon_rates.csv with scattering_elph_fbmc.epm --export-rates."
         )
     if len(matches) > 1:
         match_text = "\n  ".join(str(path) for path in matches)

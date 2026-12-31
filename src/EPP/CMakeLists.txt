@@ -13,6 +13,7 @@ set(HEADER_FILES_LIBEPP
   Vector3D.inl
   BandStructure.h
   effective_mass.hpp
+  epm_properties.hpp
   DielectricFunction.hpp
   Pseudopotential.h)
 
@@ -24,6 +25,7 @@ set(SOURCE_FILES_LIBEPP
   NonLocalFunctional.cpp
   BandStructure.cpp
   effective_mass.cpp
+  epm_properties.cpp
   Pseudopotential.cpp
   SpinOrbitFunctional.cpp
   DielectricFunction.cpp

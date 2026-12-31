@@ -63,7 +63,7 @@ are outside the current FBMC coupling.
 
 == Impact Ionization
 
-Electron impact ionization is enabled by default in `fbmc.epm`; use
+Electron impact ionization is enabled by default in `bulk_fbmc.epm`; use
 `--disable-impact-ionization` to remove the channel. Hole impact ionization is
 not implemented and hole runs must disable it.
 

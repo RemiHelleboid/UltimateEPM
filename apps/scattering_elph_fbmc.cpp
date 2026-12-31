@@ -1,5 +1,5 @@
 /**
- * @file electron_phonon.cpp
+ * @file scattering_elph_fbmc.cpp
  * @author your name (you@domain.com)
  * @brief
  * @version 0.1
@@ -376,7 +376,7 @@ int main(int argc, char const* argv[]) {
     ElectronPhonon.set_particle_type(carrier_type);
     const auto nb_elph_bands = ElectronPhonon.get_number_bands(carrier_type);
     if (nb_elph_bands == 0) {
-        throw std::runtime_error(fmt::format("elph.epm requires at least one {} band in the mesh", carrier_name));
+        throw std::runtime_error(fmt::format("scattering_elph_fbmc.epm requires at least one {} band in the mesh", carrier_name));
     }
     ElectronPhonon.set_nb_bands_elph(nb_elph_bands);
 

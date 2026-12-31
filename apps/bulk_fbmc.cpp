@@ -1,5 +1,5 @@
 /**
- * @file electron_phonon.cpp
+ * @file bulk_fbmc.cpp
  * @author your name (you@domain.com)
  * @brief
  * @version 0.1
@@ -10,7 +10,7 @@
  */
 
 /**
- * @file electron_phonon.cpp
+ * @file bulk_fbmc.cpp
  * @brief Single-particle FBMC driver for electron-phonon transport.
  */
 
@@ -100,7 +100,7 @@ std::filesystem::path detect_phonon_rates_file(const std::filesystem::path& dire
     if (matches.empty()) {
         throw std::runtime_error(
             fmt::format("No phonon-rate CSV was provided and no matching file was found in {}. "
-                        "Pass --phononfile explicitly or generate one with elph.epm --export-rates.",
+                        "Pass --phononfile explicitly or generate one with scattering_elph_fbmc.epm --export-rates.",
                         directory.string()));
     }
 
@@ -232,7 +232,7 @@ int main(int argc, const char** argv) try {
                                                "string");
     TCLAP::ValueArg<std::string> arg_phonon_file("p",
                                                  "phononfile",
-                                                 "File with phonon scattering rates. If omitted, fbmc.epm searches "
+                                                 "File with phonon scattering rates. If omitted, bulk_fbmc.epm searches "
                                                  "the current directory for a matching rates CSV.",
                                                  false,
                                                  "",

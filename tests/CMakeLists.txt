@@ -54,3 +54,8 @@ foreach(dir IN LISTS TEST_DIRS)
     endif()
   endforeach()
 endforeach()
+
+add_test(NAME "epp::epm_properties"
+  COMMAND ${CMAKE_COMMAND} "-DAPP=$<TARGET_FILE:epm_properties.epm>"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/epp/epm_properties.cmake")
+set_tests_properties("epp::epm_properties" PROPERTIES LABELS epp)

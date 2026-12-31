@@ -51,9 +51,9 @@ python3 "$project_dir/python/PBMC/pn_generator.py" pn_2d.msh \
   --contact-doping-length 0.015 --contact-doping-level 1e17 --no-plot
 
 if [[ -z "$bz_input" ]]; then
-  "$apps_dir/bz_meshing.epm" --mode conduction --level 0 --mesh 0.1 \
+  "$apps_dir/bz_mesh.epm" --mode conduction --level 0 --mesh 0.1 \
     --bz-domain full --nogui -o bz_geometry.msh
-  "$apps_dir/BandsOnBZ" -f bz_geometry.msh -m Si -c 2 -v 2 -n 10 \
+  "$apps_dir/bz_bands.epm" -f bz_geometry.msh -m Si -c 2 -v 2 -n 10 \
     --bz-domain full -j "$threads" -w -o bz_bands.msh
 fi
 
@@ -63,7 +63,7 @@ for carrier in electron hole; do
   else
     bands=(-c 0 -v 2)
   fi
-  "$apps_dir/elph.epm" -f "$bz_mesh" -m Si --carrier "$carrier" \
+  "$apps_dir/scattering_elph_fbmc.epm" -f "$bz_mesh" -m Si --carrier "$carrier" \
     "${bands[@]}" --phonon-params fischetti --bz-domain full \
     -T 300 -E 0.5 -j "$threads" -w --rates-only --skip-mesh-vtk \
     --export-rates --rates-out "${carrier}_rates.csv"

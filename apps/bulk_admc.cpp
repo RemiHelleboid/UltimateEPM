@@ -1,5 +1,5 @@
 /**
- * @file admc_bulk.cpp
+ * @file bulk_admc.cpp
  * @brief Command-line bulk ADMC simulation.
  */
 

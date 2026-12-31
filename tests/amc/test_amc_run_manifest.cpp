@@ -29,6 +29,6 @@ TEST_CASE("simulation manifest groups sections and preserves precise values") {
 }
 
 TEST_CASE("command line reconstruction quotes arguments containing spaces") {
-    const char* arguments[] = {"device_PBMC.epm", "--outdir", "result directory"};
-    CHECK(uepm::PBMC::command_line_from_arguments(3, arguments) == "device_PBMC.epm --outdir \"result directory\"");
+    const char* arguments[] = {"device_pbmc.epm", "--outdir", "result directory"};
+    CHECK(uepm::PBMC::command_line_from_arguments(3, arguments) == "device_pbmc.epm --outdir \"result directory\"");
 }

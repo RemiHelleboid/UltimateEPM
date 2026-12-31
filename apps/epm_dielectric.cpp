@@ -1,5 +1,5 @@
 /**
- * @file epsilon.cpp
+ * @file epm_dielectric.cpp
  * @brief MPI dielectric-function validation and generation app.
  */
 
@@ -475,10 +475,10 @@ int main(int argc, char** argv) {
 
     if (argc == 1) {
         std::cout << "Usage example:\n"
-                  << "  epsilon.epm --material Si --bands 16 --mode optical "
+                  << "  epm_dielectric.epm --material Si --bands 16 --mode optical "
                      "--direction 1,0,0 --emin 0 --emax 20 --estep 0.05 --eta 0.05 "
                      "--Nkx 20 --Nky 20 --Nkz 20 --out results/epsilon_si_optical\n\n"
-                  << "Run epsilon.epm --help for all options.\n";
+                  << "Run epm_dielectric.epm --help for all options.\n";
         return 0;
     }
 

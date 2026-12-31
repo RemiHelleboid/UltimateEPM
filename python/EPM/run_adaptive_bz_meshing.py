@@ -55,14 +55,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--mesher",
         type=Path,
-        default=repo_root / "build/apps/bz_meshing.epm",
-        help="Path to bz_meshing.epm.",
+        default=repo_root / "build/apps/bz_mesh.epm",
+        help="Path to bz_mesh.epm.",
     )
     parser.add_argument(
         "--bands",
         type=Path,
-        default=repo_root / "build/apps/BandsOnBZ",
-        help="Path to BandsOnBZ.",
+        default=repo_root / "build/apps/bz_bands.epm",
+        help="Path to bz_bands.epm.",
     )
     parser.add_argument(
         "--epm-set",

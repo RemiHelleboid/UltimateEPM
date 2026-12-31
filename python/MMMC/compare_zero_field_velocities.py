@@ -34,8 +34,8 @@ def lag_tag(lag_ps: float) -> str:
 
 
 def run_benchmark(repo: Path, output: Path, particles: int, threads: int) -> None:
-    admc = repo / "build/apps/admc_bulk.epm"
-    pbmc = repo / "build/apps/pbmc.epm"
+    admc = repo / "build/apps/bulk_admc.epm"
+    pbmc = repo / "build/apps/bulk_pbmc.epm"
     raw = output / "raw"
     if raw.exists():
         shutil.rmtree(raw)

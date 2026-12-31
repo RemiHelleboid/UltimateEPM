@@ -21,8 +21,8 @@ HIGH_FIELD_WINDOW_EV=10.0
 
 # Generate the Brillouin-zone mesh and compute its band structure.
 if [[ ! -f bz.msh ]]; then
-  bz_meshing.epm --level 0 --mesh 0.1 -o bz.msh --nogui
-  BandsOnBZ \
+  bz_mesh.epm --level 0 --mesh 0.1 -o bz.msh --nogui
+  bz_bands.epm \
     -f bz.msh \
     -m Si \
     -v "$NVBANDS" \
@@ -44,7 +44,7 @@ generate_kernel() {
     return
   fi
 
-  elph.epm \
+  scattering_elph_fbmc.epm \
     -f bz.msh \
     -m Si \
     --carrier electron \
@@ -109,7 +109,7 @@ python3 "$PYTHON_DIR/fit_elph_canali.py" \
 # Validate the fitted profile with a field sweep. Impact ionization is enabled
 # by default; add --disable-impact-ionization for a phonon-only sweep.
 python3 "$PYTHON_DIR/run_field_sweep.py" \
-  --exe "$(command -v fbmc.epm)" \
+  --exe "$(command -v bulk_fbmc.epm)" \
   --mesh bz.msh \
   --phonon-params-file fit_elph_canali/best.yaml \
   --phonon-rates fit_elph_canali/best_rates.csv \

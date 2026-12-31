@@ -53,7 +53,7 @@ From `UltimateEPM/`, build the band structure application. The first CMake run d
 mkdir build
 cd build
 cmake .. -DCMAKE_BUILD_TYPE=Release
-cmake --build . --target EmpiricalPseudoPotentialMain --parallel 4
+cmake --build . --target epm_bands.epm --parallel 4
 ```
 
 ### Silicon example
@@ -61,7 +61,7 @@ cmake --build . --target EmpiricalPseudoPotentialMain --parallel 4
 Run from `build/`.
 
 ```bash
-./apps/EmpiricalPseudoPotentialMain \
+./apps/epm_bands.epm \
   -m Si -p LGX -b 8 -N 100 -n 10 -j 4 -r si
 head -n 6 si/EPM_Si_nb_bands_8_path_LGX_size_basis_137.txt
 ```
@@ -77,8 +77,8 @@ cmake --build . --parallel 4
 Executables are in `./apps/`. Use `--target` to build [specific applications](../README.md#applications), such as the two ADMC solvers.
 
 ```bash
-cmake --build . --target admc_bulk.epm device_admc.epm --parallel 4
-./apps/admc_bulk.epm --help
+cmake --build . --target bulk_admc.epm device_admc.epm --parallel 4
+./apps/bulk_admc.epm --help
 ```
 
 `--parallel` controls compilation. Simulation threads are set with `-j` or in the device YAML file.
@@ -92,7 +92,7 @@ UltimateEPM requires CMake 3.15 or later, C and C++ compilers, C++20 support, Op
 ### Optional packages
 
 ```bash
-# MPI compiler support and launcher for epsilon.epm
+# MPI compiler support and launcher for epm_dielectric.epm
 sudo apt-get install libopenmpi-dev openmpi-bin
 
 # Numerical libraries detected automatically when available
@@ -143,7 +143,7 @@ Run `cmake .. -DNAME=VALUE` from `build/`, then rebuild. List cached settings wi
 | Option | Default | Description |
 | --- | --- | --- |
 | `CMAKE_BUILD_TYPE` | `RelWithDebInfo` in a Git clone, otherwise `Release` | Build type, e.g. `Debug` or `Release`. |
-| `ENABLE_MPI_BUILD` | `ON` | Builds `epsilon.epm` when MPI for C++ is available. |
+| `ENABLE_MPI_BUILD` | `ON` | Builds `epm_dielectric.epm` when MPI for C++ is available. |
 | `ENABLE_MARCH_NATIVE` | `ON` | Optimizes Release and RelWithDebInfo builds for the local CPU. |
 | `ENABLE_FAST_MATH` | `OFF` | Enables optimizations that may change floating-point results. |
 | `ENABLE_BUILD_TEST` | `OFF` | Builds tests. Requires `BUILD_TESTING=ON`. |
@@ -164,7 +164,7 @@ cmake .. -DCMAKE_BUILD_TYPE=Release \
 cmake --build . --parallel 4
 ```
 
-Compute nodes need access to the material files and shared libraries. For `epsilon.epm`, set `-DENABLE_MPI_BUILD=ON` and check for `MPI found`.
+Compute nodes need access to the material files and shared libraries. For `epm_dielectric.epm`, set `-DENABLE_MPI_BUILD=ON` and check for `MPI found`.
 
 ## Running tests
 
@@ -195,7 +195,7 @@ ctest -L '^ADMC$' --output-on-failure
 | Missing `OpenMP_CXX` | Install the OpenMP headers and runtime for the selected compiler. |
 | Download failure | Check GitHub and GitLab access, proxy settings and CA certificates. Rerun `cmake ..`. |
 | `cc1plus` killed | Reduce memory use with `cmake --build . --parallel 1`. |
-| Missing `epsilon.epm` target | Install MPI development packages and rerun `cmake .. -DENABLE_MPI_BUILD=ON`. |
+| Missing `epm_dielectric.epm` target | Install MPI development packages and rerun `cmake .. -DENABLE_MPI_BUILD=ON`. |
 | No tests found | Enable [both test flags](#running-tests), build and run CTest in the same directory. |
 | Missing material files after moving the repository | Rebuild in a new directory with the updated `UEPM_MATERIAL_DATA_DIR`. |
 

@@ -47,7 +47,7 @@ class DielectricMesh : public MeshBZ {
     DielectricMesh(const uepm::pseudopotential::epm_material& material) : MeshBZ(material) {}
 
     /**
-     * @brief Read the dielectric function from a .msf file (created by epsilon.epm).
+     * @brief Read the dielectric function from a .msf file (created by epm_dielectric.epm).
      *
      * @param filename Path to the file containing the dielectric function.
      */

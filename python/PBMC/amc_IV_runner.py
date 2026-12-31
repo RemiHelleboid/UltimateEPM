@@ -33,7 +33,7 @@ def parse_args() -> argparse.Namespace:
         "--exe",
         required=True,
         type=Path,
-        help="Path to the device PBMC executable, for example ./apps/device_PBMC.epm.",
+        help="Path to the device PBMC executable, for example ./apps/device_pbmc.epm.",
     )
 
     parser.add_argument(

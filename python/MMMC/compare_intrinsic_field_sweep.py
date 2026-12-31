@@ -49,8 +49,8 @@ def field_tag(field: float) -> str:
 
 
 def run_sweep(repo: Path, output: Path, particles: int, time_ps: float, threads: int) -> None:
-    admc_exe = repo / "build/apps/admc_bulk.epm"
-    pbmc_exe = repo / "build/apps/pbmc.epm"
+    admc_exe = repo / "build/apps/bulk_admc.epm"
+    pbmc_exe = repo / "build/apps/bulk_pbmc.epm"
     for executable in (admc_exe, pbmc_exe):
         if not executable.is_file():
             raise FileNotFoundError(f"Missing executable: {executable}")

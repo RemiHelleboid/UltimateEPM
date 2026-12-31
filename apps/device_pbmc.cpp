@@ -1,5 +1,5 @@
 /**
- * @file pbmc_device.cpp
+ * @file device_pbmc.cpp
  * @brief Self-consistent analytical Monte Carlo device simulation.
  */
 
