@@ -10,6 +10,8 @@
  */
 #pragma once
 
+namespace YAML { class Node; }
+
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -18,6 +20,7 @@
 
 namespace uepm::MMMC {
 
+self_consistent_device_mmmc_run_config parse_mmmc_device_config(const YAML::Node& config);
 self_consistent_device_mmmc_run_config load_device_mmmc_config(const std::filesystem::path&    config_file,
                                                                const std::vector<std::string>& overrides = {});
 

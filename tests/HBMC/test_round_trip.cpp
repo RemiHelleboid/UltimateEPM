@@ -1,4 +1,5 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "device_particles.hpp"
 #include <doctest/doctest.h>
 
 #include <cmath>
@@ -9,6 +10,7 @@
 #include "hbmc_device_simulation.hpp"
 #include "materials.hpp"
 #include "msh_file.hpp"
+#include "physical_constants.hpp"
 
 namespace {
 
@@ -181,7 +183,8 @@ TEST_CASE("HBMC resolves band transfers and silicon walls within a synchronized 
              .m_inward_direction = {1.0, 0.0, 0.0},
              .m_particle_type = uepm::fbmc::particle_type::electron,
              .m_particles_per_second = 2.5 / target_time,
-             .m_weight = 4.0},
+             .m_weight = 4.0,
+             .m_contact_name = "source"},
         };
         uepm::hbmc::hbmc_device_simulation simulation(
             device, bands, uepm::PBMC::load_pbmc_material_model(), config);
@@ -190,6 +193,7 @@ TEST_CASE("HBMC resolves band transfers and silicon walls within a synchronized 
 
         CHECK(simulation.has_pending_injections());
         CHECK(simulation.injected_electrons() == 2);
+        CHECK(simulation.contact_charges().at("source").injected_C / uepm::constants::q_e == doctest::Approx(-8.0));
         CHECK(simulation.injected_holes() == 0);
         REQUIRE(simulation.carriers().size() == 2);
         CHECK(simulation.carriers()[0].weight == 4.0);
@@ -273,13 +277,15 @@ TEST_CASE("HBMC resolves band transfers and silicon walls within a synchronized 
         const auto restart_path = std::filesystem::temp_directory_path() /
             ("uepm_hbmc_restart_" + std::to_string(std::random_device{}()) + ".csv");
         {
-            std::ofstream out(restart_path);
-            out << "type,weight,time_s,x_um,y_um,z_um,kx_per_m,ky_per_m,kz_per_m,band_index\n";
+            uepm::device_io::ParticleWriter out(restart_path);
+            std::size_t id = 5;
             for (const double x : {0.2400005, 0.10}) {
-                out << "electron,2.5," << (x > 0.2 ? 1.0e-16 : 1.5e-16) << ',' << x << ",0.12,0,"
-                    << state.m_k_vector.x() << ',' << state.m_k_vector.y() << ',' << state.m_k_vector.z()
-                    << ',' << state.m_band_index << '\n';
+                uepm::device_io::ParticleState row{id++, false, 2.5, 1e-16, {x,0.12,0},
+                    uepm::device_io::Components::from(state.m_velocity)};
+                row.from_fbmc(state);
+                out.write(row);
             }
+            out.finish();
         }
         uepm::hbmc::hbmc_device_simulation simulation(
             device, bands, uepm::PBMC::load_pbmc_material_model(), config);
@@ -289,6 +295,7 @@ TEST_CASE("HBMC resolves band transfers and silicon walls within a synchronized 
         std::filesystem::remove(restart_path, remove_error);
 
         CHECK(loaded == 2);
+        CHECK(simulation.carriers().at(0).id == 5);
         CHECK(simulation.time_s() == 0.0);
         REQUIRE(simulation.carriers().size() == 2);
         CHECK(simulation.carriers()[0].snapshot().full_band);
@@ -303,15 +310,11 @@ TEST_CASE("HBMC resolves band transfers and silicon walls within a synchronized 
         const auto restart_path = std::filesystem::temp_directory_path() /
             ("uepm_hbmc_admc_restart_" + std::to_string(std::random_device{}()) + ".csv");
         {
-            std::ofstream out(restart_path);
-            out << "particle_index,type,time_s,x_um,y_um,z_um,vx_m_per_s,vy_m_per_s,vz_m_per_s,"
-                   "drift_vx_m_per_s,drift_vy_m_per_s,drift_vz_m_per_s,mobility_m2_per_V_s,"
-                   "diffusion_m2_per_s,lattice_temperature_K,doping_concentration_cm_3,"
-                   "electric_field_x_V_per_m,electric_field_y_V_per_m,electric_field_z_V_per_m,"
-                   "electric_field_norm_V_per_m,electric_field_x_V_per_cm,electric_field_y_V_per_cm,"
-                   "electric_field_z_V_per_cm,electric_field_norm_V_per_cm,weight,signed_charge_C\n";
-            out << "8311,0,1e-16,0.10,0.12,0,100000,0,0,0,0,0,0.1,0.01,300,1e17,"
-                   "0,0,0,0,0,0,0,0,3,-4.806529902e-19\n";
+            uepm::device_io::ParticleWriter out(restart_path);
+            uepm::device_io::ParticleState row{8311, false, 3.0, 1e-16, {0.10,0.12,0}, {100000,0,0}};
+            row.model = uepm::device_io::Transport::ADMC;
+            out.write(row);
+            out.finish();
         }
         uepm::hbmc::hbmc_device_simulation simulation(
             device, bands, uepm::PBMC::load_pbmc_material_model(), config);
@@ -334,13 +337,14 @@ TEST_CASE("HBMC resolves band transfers and silicon walls within a synchronized 
         const auto restart_path = std::filesystem::temp_directory_path() /
             ("uepm_hbmc_pbmc_restart_" + std::to_string(std::random_device{}()) + ".csv");
         {
-            std::ofstream out(restart_path);
-            out << "particle_index,type,time_s,x_um,y_um,z_um,local_kx_1_per_m,local_ky_1_per_m,"
-                   "local_kz_1_per_m,vx_m_per_s,vy_m_per_s,vz_m_per_s,energy_eV,gamma_eV,"
-                   "lattice_temperature_K,electric_field_x_V_per_cm,electric_field_y_V_per_cm,"
-                   "electric_field_z_V_per_cm,electric_field_norm_V_per_cm,weight,valley_index,signed_charge_C\n";
-            out << "8311,0,1e-16,0.10,0.12,0,1e8,2e8,3e8,100000,200000,300000,"
-                   "0.04,0.041,300,0,0,0,0,2.5,0,-4.005441585e-19\n";
+            uepm::device_io::ParticleWriter out(restart_path);
+            uepm::device_io::ParticleState row{8311, false, 2.5, 1e-16, {0.10,0.12,0}, {100000,200000,300000}};
+            row.model = uepm::device_io::Transport::PBMC;
+            row.k_per_m = {1e8,2e8,3e8};
+            row.energy_eV = 0.04;
+            row.gamma_eV = 0.041;
+            out.write(row);
+            out.finish();
         }
         uepm::hbmc::hbmc_device_simulation simulation(
             device, bands, uepm::PBMC::load_pbmc_material_model(), config);

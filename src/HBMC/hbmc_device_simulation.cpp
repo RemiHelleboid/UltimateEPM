@@ -1,3 +1,5 @@
+#include "device_trajectories.hpp"
+#include "device_particles.hpp"
 #include "hbmc_device_simulation.hpp"
 
 #include <algorithm>
@@ -12,6 +14,7 @@
 
 #include "device_free_flight.hpp"
 #include "unit_conversion.hpp"
+#include "physical_constants.hpp"
 
 namespace uepm::hbmc {
 namespace {
@@ -19,22 +22,12 @@ namespace {
 using mesh::vector3;
 using fbmc::particle_type;
 
+double charge_C(particle_type type, double weight) {
+    return (type == particle_type::electron ? -weight : weight) * constants::q_e;
+}
+
 PBMC::particle_type pbmc_type(particle_type type) {
     return type == particle_type::electron ? PBMC::particle_type::electron : PBMC::particle_type::hole;
-}
-
-std::vector<std::string> split_csv(const std::string& line) {
-    std::vector<std::string> fields;
-    std::stringstream stream(line);
-    std::string field;
-    while (std::getline(stream, field, ',')) fields.push_back(field);
-    return fields;
-}
-
-particle_type parse_particle_type(const std::string& value) {
-    if (value == "electron" || value == "e" || value == "-1" || value == "0") return particle_type::electron;
-    if (value == "hole" || value == "h" || value == "1") return particle_type::hole;
-    throw std::invalid_argument("Invalid HBMC restart particle type: " + value);
 }
 
 // Probe off the face to distinguish a silicon wall from an internal band interface.
@@ -149,6 +142,10 @@ hbmc_device_simulation::hbmc_device_simulation(device::device& device, mesh_bz::
       m_scheduled_injections(config.device.m_options.m_scheduled_injections),
       m_contact_injection_sources(config.device.m_options.m_contact_injection_sources),
       m_rng(config.device.m_options.m_random_seed) {
+    for (const auto& contact : m_device.get_list_contacts()) {
+        m_contact_names.push_back(contact.get_contact_name());
+        m_contact_charges.try_emplace(contact.get_contact_name());
+    }
     m_pbmc.initialize();
     if (std::ranges::any_of(m_pbmc.valleys(), [](const auto& valley) { return valley.energy_offset() != 0.0; })) {
         throw std::invalid_argument("HBMC silicon electron valleys must share the zero-energy reference");
@@ -210,106 +207,59 @@ std::size_t hbmc_device_simulation::load_particles_from_state_csv(const std::fil
     if (m_time_s != 0.0 || !m_carriers.empty()) {
         throw std::invalid_argument("Load the HBMC restart state before adding other particles");
     }
-    std::ifstream in(filename);
-    if (!in) throw std::runtime_error("Could not read HBMC particle state CSV: " + filename.string());
-    std::string line;
-    std::getline(in, line);
-    const bool fbmc_format = line.starts_with("type,weight,time_s,x_um,y_um,z_um,kx_per_m,ky_per_m,kz_per_m,band_index");
-    const bool pbmc_format = line.starts_with("particle_index,type,time_s,x_um,y_um,z_um,local_kx_1_per_m,");
-    const bool admc_format = line.starts_with("particle_index,type,time_s,x_um,y_um,z_um,vx_m_per_s,vy_m_per_s,vz_m_per_s,");
-    if (!fbmc_format && !pbmc_format && !admc_format) {
-        throw std::invalid_argument("Unsupported HBMC restart CSV header");
-    }
-    std::size_t loaded = 0;
-    while (std::getline(in, line)) {
-        if (line.empty()) continue;
-        const auto fields = split_csv(line);
-        if ((fbmc_format && fields.size() < 10) || (pbmc_format && fields.size() < 21) ||
-            (admc_format && fields.size() < 25)) {
-            throw std::invalid_argument("Malformed HBMC particle state CSV");
-        }
-        const auto type = parse_particle_type(fields[(admc_format || pbmc_format) ? 1 : 0]);
-        const double weight = std::stod(fields[admc_format ? 24 : (pbmc_format ? 19 : 1)]);
-        constexpr double particle_time = 0.0;
-        vector3 position{std::stod(fields[3]), std::stod(fields[4]), std::stod(fields[5])};
+    std::size_t next = 0;
+    const auto loaded = device_io::read_particles(filename, [&](const device_io::ParticleState& row) {
+        const auto type = row.hole ? particle_type::hole : particle_type::electron;
+        auto position = row.position_um.as<vector3>();
         position.to_2d_inplace();
-        add_carrier(position, type, weight, nullptr, false);
+        m_next_particle_id = row.id;
+        add_carrier(position, type, row.weight, nullptr, false);
+        next = std::max(next, m_next_particle_id);
         auto& carrier = m_carriers.back();
-        if (fbmc_format) {
-            const vector3 k{std::stod(fields[6]), std::stod(fields[7]), std::stod(fields[8])};
-            const int band = std::stoi(fields[9]);
-            auto* bz = type == particle_type::electron ? &m_bz : m_hole_bz;
-            if (!bz) throw std::invalid_argument("HBMC hole restart state requires fbmc.hole_rates");
-            if (auto* fb = std::get_if<fbmc::particle>(&carrier.transport_state)) {
-                fb->state().m_k_vector = k;
-                fb->state().m_band_index = band;
-                auto* tetra = bz->find_tetra_at_location(k);
-                if (!tetra) throw std::invalid_argument("Restart k point is outside the FBMC BZ mesh");
-                fb->set_containing_bz_mesh_tetra(tetra);
-                fb->update_energy();
-                fb->update_group_velocity();
-            } else {
-                fbmc::particle full_band_state(carrier.id, type, bz);
-                full_band_state.state().m_k_vector = k;
-                full_band_state.state().m_band_index = band;
-                auto* tetra = bz->find_tetra_at_location(k);
-                if (!tetra) throw std::invalid_argument("Restart k point is outside the FBMC BZ mesh");
-                full_band_state.set_containing_bz_mesh_tetra(tetra);
-                full_band_state.update_energy();
-                full_band_state.update_group_velocity();
-                auto& pb = std::get<PBMC::pbmc_particle>(carrier.transport_state);
-                pb.set_kinetic_energy(full_band_state.state().m_energy);
-                pbmc_for(type).set_particle_velocity_direction_preserving_energy(
-                    pb, full_band_state.state().m_velocity);
-            }
-        } else if (pbmc_format) {
-            const vector3 local_k{std::stod(fields[6]), std::stod(fields[7]), std::stod(fields[8])};
-            const vector3 velocity{std::stod(fields[9]), std::stod(fields[10]), std::stod(fields[11])};
-            const double energy_eV = std::stod(fields[12]);
-            const double gamma_eV = std::stod(fields[13]);
-            const double temperature_K = std::stod(fields[14]);
-            const auto valley = static_cast<std::size_t>(std::stoull(fields[20]));
-            if (auto* fb = std::get_if<fbmc::particle>(&carrier.transport_state)) {
-                fb->state().m_energy = energy_eV;
-                fbmc_for(type).set_velocity_direction_preserving_energy(*fb, velocity);
-            } else {
-                auto& pb = std::get<PBMC::pbmc_particle>(carrier.transport_state);
-                auto state = pb.state();
-                state.time = particle_time;
-                state.lattice_temperature_K = temperature_K;
-                state.position = position;
-                state.previous_position = position;
-                state.local_k = local_k;
-                state.velocity = velocity;
-                state.kinetic_energy = energy_eV;
-                state.gamma = gamma_eV;
-                state.valley_index = valley;
-                pb.set_state(state);
-                carrier.last_pbmc_valley = valley;
-            }
+        if (row.model == device_io::Transport::PBMC || row.last_pbmc_valley) {
+            const auto valley = row.last_pbmc_valley.value_or(row.valley);
+            if (valley >= pbmc_for(type).valleys().size()) throw std::invalid_argument("Invalid PBMC valley");
+            carrier.last_pbmc_valley = valley;
+        }
+        if (auto* fb = std::get_if<fbmc::particle>(&carrier.transport_state)) {
+            fbmc::restore_full_band_particle(*fb, row.hole ? *m_hole_bz : m_bz, fbmc_for(type), row);
         } else {
-            const vector3 velocity{std::stod(fields[6]), std::stod(fields[7]), std::stod(fields[8])};
-            if (velocity.norm_squared() > 0.0) {
-                if (auto* fb = std::get_if<fbmc::particle>(&carrier.transport_state)) {
-                    fbmc_for(type).set_velocity_direction_preserving_energy(*fb, velocity);
-                } else {
-                    pbmc_for(type).set_particle_velocity_direction_preserving_energy(
-                        std::get<PBMC::pbmc_particle>(carrier.transport_state), velocity);
+            auto& pb = std::get<PBMC::pbmc_particle>(carrier.transport_state);
+            auto& transport = pbmc_for(type);
+            const auto velocity = row.velocity_m_per_s.as<vector3>();
+            if (row.model == device_io::Transport::PBMC) {
+                auto& state = pb.state();
+                state.local_k = row.k_per_m.as<vector3>();
+                state.velocity = velocity;
+                state.kinetic_energy = row.energy_eV;
+                state.gamma = row.gamma_eV;
+                state.valley_index = row.valley;
+            } else {
+                if (row.model == device_io::Transport::FBMC) {
+                    pb.set_valley_index(carrier.last_pbmc_valley);
+                    pb.set_kinetic_energy(row.energy_eV);
                 }
+                if (velocity.norm_squared() > 0) transport.set_particle_velocity_direction_preserving_energy(pb, velocity);
+                else if (row.model == device_io::Transport::FBMC)
+                    transport.set_particle_velocity_direction_preserving_energy(pb, {1,0,0});
             }
         }
-        set_time_and_position(carrier, particle_time, position);
+        set_time_and_position(carrier, 0.0, position);
         check_energy(carrier);
         carrier.history.clear();
         if (m_config.device.m_options.m_keep_particle_history) carrier.history.push_back(carrier.snapshot());
-        ++loaded;
-    }
+    });
+    m_next_particle_id = next;
     return loaded;
 }
 
 void hbmc_device_simulation::add_injected_carrier(vector3 position_um, particle_type type, double weight,
                                                   const vector3* inward) {
     add_carrier(position_um, type, weight, inward);
+    if (m_trajectories) {
+        const auto& carrier=m_carriers.back();
+        m_trajectories->inject(carrier.id, carrier.snapshot().full_band ? device_io::Transport::FBMC : device_io::Transport::PBMC);
+    }
     if (type == particle_type::electron) ++m_injected_electrons;
     else ++m_injected_holes;
 }
@@ -336,6 +286,9 @@ void hbmc_device_simulation::process_contact_injections(double duration_s) {
         for (std::size_t i = 0; i < count; ++i) {
             add_injected_carrier(source.m_position_um, source.m_particle_type, source.m_weight,
                                  &source.m_inward_direction);
+            if (!source.m_contact_name.empty()) {
+                m_contact_charges[source.m_contact_name].injected_C += charge_C(source.m_particle_type, source.m_weight);
+            }
         }
     }
 }
@@ -361,7 +314,7 @@ void hbmc_device_simulation::add_carrier(vector3 position_um, particle_type type
     }
     auto* element = transport_element(position_um);
     if (!element) throw std::invalid_argument("HBMC carrier must be inside the silicon mesh");
-    const std::size_t id = m_carriers.size();
+    const std::size_t id = m_next_particle_id++;
     const double temperature = options.m_lattice_temperature_K;
     auto& pbmc = pbmc_for(type);
     hbmc_carrier carrier{
@@ -456,6 +409,11 @@ void hbmc_device_simulation::transfer(hbmc_carrier& carrier, const vector3& inwa
 
     // Record the transfer for output and history.
     m_transfers.push_back({carrier.id, carrier.weight, source, destination, carrier.type});
+    if (m_trajectories) {
+        using device_io::Transport;
+        m_trajectories->transfer(carrier.id,source.full_band?Transport::FBMC:Transport::PBMC,
+                                 destination.full_band?Transport::FBMC:Transport::PBMC);
+    }
     if (m_config.device.m_options.m_keep_particle_history) {
         carrier.history.push_back(source);
         carrier.history.push_back(destination);
@@ -481,6 +439,8 @@ bool hbmc_device_simulation::collide(hbmc_carrier& carrier) {
         fbmc::fbmc_transport_step_result result;
         fbmc_for(carrier.type).process_collision_candidate(*fb, m_candidate_rate_s_1, result);
         impact_ionization = result.m_impact_ionization_events != 0;
+        if (m_trajectories && result.m_real_scattering_events)
+            m_trajectories->scatter(carrier.id,device_io::Transport::FBMC,impact_ionization);
         m_fbmc_compute_time_s +=
             std::chrono::duration<double>(std::chrono::steady_clock::now() - compute_started).count();
         ++m_fbmc_particle_operations;
@@ -495,6 +455,7 @@ bool hbmc_device_simulation::collide(hbmc_carrier& carrier) {
         if (rate > 0.0 && kernel.uniform01() < rate / m_candidate_rate_s_1) {
             impact_ionization = kernel.apply_scattering_channel(pb, kernel.select_scattering_channel(pb)) ==
                                 PBMC::scattering_event::impact_ionization;
+            if (m_trajectories) m_trajectories->scatter(carrier.id,device_io::Transport::PBMC,impact_ionization);
         }
         m_pbmc_compute_time_s +=
             std::chrono::duration<double>(std::chrono::steady_clock::now() - compute_started).count();
@@ -619,6 +580,11 @@ bool hbmc_device_simulation::drift(hbmc_carrier& carrier, double duration_s) {
 
         if (contact && fraction == contact_fraction) {
             carrier.collected_contact = contact->contact_name;
+            if (m_trajectories) m_trajectories->collect(carrier.id,start.full_band?device_io::Transport::FBMC:device_io::Transport::PBMC);
+            auto& charge = m_contact_charges.at(contact->contact_name);
+            const double collected = charge_C(carrier.type, carrier.weight);
+            charge.collected_C += collected;
+            if (carrier.type == particle_type::electron) charge.collected_electron_C += collected;
             --m_active_count;
             if (options.m_keep_particle_history) carrier.history.push_back(carrier.snapshot());
             return false;
@@ -699,8 +665,9 @@ void hbmc_device_simulation::update_poisson(bool final_step) {
         if (!m_reservoirs) return;
         fbmc::device_contact_reservoirs::injection_callback inject;
         if (!final_step) {
-            inject = [this](const vector3& position, const vector3& inward, particle_type type, double weight, std::size_t) {
+            inject = [this](const vector3& position, const vector3& inward, particle_type type, double weight, std::size_t index) {
                 add_injected_carrier(position, type, weight, &inward);
+                m_contact_charges[m_contact_names.at(index)].injected_C += charge_C(type, weight);
             };
         }
         m_reservoirs->update(duration, m_config.device.m_options.m_max_number_particles - m_active_count, inject);

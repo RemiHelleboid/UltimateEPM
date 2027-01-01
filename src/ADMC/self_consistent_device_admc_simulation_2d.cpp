@@ -3,7 +3,11 @@
  * @brief Self-consistent 2D ADMC device simulation.
  */
 
+#include "device_visualization.hpp"
+#include "device_trajectories.hpp"
+#include "device_particles.hpp"
 #include "self_consistent_device_admc_simulation_2d.hpp"
+#include "device_history.hpp"
 
 #include <fmt/core.h>
 
@@ -376,7 +380,21 @@ void self_consistent_device_admc_simulation_2d::update_self_consistent_potential
 }
 
 void self_consistent_device_admc_simulation_2d::initialize_particles_for_self_consistent_run() {
-    if (m_self_consistent_options.m_common.m_initialize_particles_from_doping) {
+    const auto& initial = m_self_consistent_options.m_common.m_initial_particle_state_file;
+    if (!initial.empty()) {
+        m_particles.clear();
+        std::size_t next_id = 0;
+        device_io::read_particles(initial, [&](const device_io::ParticleState& row) {
+            const auto count = m_particles.size();
+            m_state.m_counter_particles_created = row.id;
+            add_particle_at_position(row.position_um.as<mesh::vector3>(),
+                                     row.hole ? carrier_type::hole : carrier_type::electron, row.weight);
+            if (m_particles.size() == count) throw std::invalid_argument("Invalid ADMC particle position or particle limit exceeded");
+            row.restore_admc(m_particles.back().particle.state());
+            next_id = std::max(next_id, row.id + 1);
+        });
+        m_state.m_counter_particles_created = next_id;
+    } else if (m_self_consistent_options.m_common.m_initialize_particles_from_doping) {
         place_initial_charges_according_to_doping(m_self_consistent_options.m_common.m_initial_particle_weight);
     }
     if (m_self_consistent_options.m_common.m_frozen_field_mode) {
@@ -647,13 +665,6 @@ void self_consistent_device_admc_simulation_2d::run_self_consistent_transport_si
     double            ramo_current_electron             = 0.0;
     double            ramo_current_hole                 = 0.0;
     double            ramo_current                      = 0.0;
-    const std::string history_filename                  = initialize_simulation_history_file();
-    std::fstream      history_stream(history_filename, std::ios::app);
-    history_stream << std::setprecision(std::numeric_limits<double>::max_digits10);
-    if (!history_stream.is_open()) {
-        throw std::runtime_error("Could not open ADMC simulation history CSV file '" + history_filename + "'.");
-    }
-    std::size_t last_history_append_iteration = 0;
     std::size_t poisson_sample_count          = 0;
 
     fmt::print("START 2D SELF-CONSISTENT ADMC SIMULATION\n");
@@ -700,6 +711,16 @@ void self_consistent_device_admc_simulation_2d::run_self_consistent_transport_si
         accumulator_ramo_current_hole     = 0.0;
     };
 
+    const auto export_frame = [&](bool final = false) {
+        if (m_trajectories) m_trajectories->sample(m_state.m_iteration, m_state.m_time_s, [&](auto& sink) { write_particles(sink); });
+        if (!m_visualization || !m_visualization->due(m_state.m_iteration, final)) return;
+        // Refresh the plotted gradient without replacing the transport field.
+        m_poisson_solver.add_solution_to_mesh_functions("PoissonSolution", false);
+        m_device.get_p_mesh()->create_gradient_function("PoissonSolution", "PoissonSolution_gradient");
+        m_visualization->frame(m_state.m_iteration, m_state.m_time_s, *m_device.get_p_mesh(),
+                               [&](auto& sink) { write_particles(sink); });
+    };
+    export_frame();
     while (m_state.m_time_s < m_options.m_final_time_s) {
         if (m_options.m_stop_when_no_electrons && get_number_electrons() == 0 &&
             !has_pending_scheduled_particle_injection()) {
@@ -742,14 +763,35 @@ void self_consistent_device_admc_simulation_2d::run_self_consistent_transport_si
         m_history.set_last_contact_voltages(
             m_history.contact_voltage_values_from_map(m_self_consistent_options.m_common.m_contact_voltages_V));
 
-        if (m_state.m_iteration == 1 || m_state.m_iteration % 10 == 0) {
-            m_history.append_last_iter_to_csv(history_stream);
-            last_history_append_iteration = m_state.m_iteration;
+        if (m_history_writer) {
+            device_io::HistorySample row;
+            row.step = m_state.m_iteration;
+            row.time_s = m_history.times_s.back();
+            row.electrons = m_history.nb_electrons.back();
+            row.holes = m_history.nb_holes.back();
+            row.electron_weight = get_total_electron_weight();
+            row.hole_weight = get_total_hole_weight();
+            if (!m_self_consistent_options.m_common.m_frozen_field_mode) {
+                row.ramo_electron_A = m_history.ramo_current_electron_A.back();
+                row.ramo_hole_A = m_history.ramo_current_hole_A.back();
+                if (m_options.m_current_probe.m_enabled) {
+                    row.probe_electron_A = m_history.probe_ramo_current_electron_A.back();
+                    row.probe_hole_A = m_history.probe_ramo_current_hole_A.back();
+                }
+            }
+            row.max_field_V_per_m = m_history.max_electric_field_V_per_m.back();
+            row.set_contacts(m_history.contact_voltage_names, m_history.contact_voltages_V.back(), m_history.contact_flow_names,
+                             m_history.cumulative_collected_charge_C.back(), m_history.cumulative_injected_charge_C.back());
+            for (std::size_t i = 0; i < m_history.contact_flow_names.size(); ++i) {
+                row.contacts.at(m_history.contact_flow_names[i]).charge->collected_electron_C =
+                    m_cumulative_collected_electron_charge_C.at(i);
+            }
+            m_history_writer->record(row);
         }
 
         if (m_state.m_iteration == 1 ||
             m_state.m_iteration % static_cast<std::size_t>(m_options.m_frequency_export) == 0) {
-            fmt::print("\rExported iteration at time {:<10.3e}ps - {:>9d} / {} ({:.1f}%) -- "
+            fmt::print("\rIteration at time {:<10.3e}ps - {:>9d} / {} ({:.1f}%) -- "
                        "number of particles: {} -- Ramo current: {:.6e} A",
                        m_state.m_time_s * 1e12,
                        m_state.m_iteration,
@@ -760,19 +802,10 @@ void self_consistent_device_admc_simulation_2d::run_self_consistent_transport_si
                        m_particles.size(),
                        ramo_current);
             std::fflush(stdout);
-            history_stream.flush();
-            if (m_options.m_export_time_step) {
-                m_poisson_solver.add_solution_to_mesh_functions("PoissonSolution", true);
-                export_current_snapshot();
-            }
         }
+        export_frame();
     }
-    if (m_state.m_iteration > 0 && last_history_append_iteration != m_state.m_iteration) {
-        m_history.append_last_iter_to_csv(history_stream);
-    }
-    history_stream.close();
-    m_poisson_solver.add_solution_to_mesh_functions("PoissonSolution", true);
-    export_current_snapshot();
+    export_frame(true);
     fmt::print("\n");
     fmt::print("END 2D SELF-CONSISTENT ADMC SIMULATION\n");
 }

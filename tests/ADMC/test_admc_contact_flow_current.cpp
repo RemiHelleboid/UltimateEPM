@@ -114,23 +114,16 @@ TEST_CASE("ADMC boundary processing records a named segment crossing before part
           doctest::Approx(-2.0 * uepm::constants::q_e / 5.0e-16));
 }
 
-TEST_CASE("ADMC history exports per-contact collected current and cumulative charge") {
+TEST_CASE("ADMC history retains per-contact collected current and cumulative charge") {
     uepm::ADMC::history_device_ADMC history;
     history.set_contact_flow_names({"drain"});
     history.add(1.0, 1, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, {}, {-2.0}, {0.5}, {-1.5}, {-3.0e-19},
                 {-0.5}, {-1.0}, {-1.0e-19}, {-2.0e-19});
 
-    const auto filename = std::filesystem::temp_directory_path() / "ultimate_epm_admc_contact_flow_history.csv";
-    history.export_to_csv(filename.string());
-
-    std::ifstream stream(filename);
-    REQUIRE(stream.is_open());
-    const std::string contents{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
-    CHECK(contents.find("collected_current_electron_drain_A,collected_current_hole_drain_A,") !=
-          std::string::npos);
-    CHECK(contents.find("collected_current_drain_A,cumulative_collected_charge_drain_C") != std::string::npos);
-    CHECK(contents.ends_with(",-2,0.5,-1.5,-2.9999999999999999e-19,-0.5,-1,-9.9999999999999998e-20,"
-                             "-2e-19\n"));
+    CHECK(history.collected_current_electron_A.back().at(0) == -2.0);
+    CHECK(history.collected_current_hole_A.back().at(0) == 0.5);
+    CHECK(history.cumulative_collected_charge_C.back().at(0) == -3.0e-19);
+    CHECK(history.cumulative_net_contact_charge_C.back().at(0) == -2.0e-19);
 }
 
 }  // namespace

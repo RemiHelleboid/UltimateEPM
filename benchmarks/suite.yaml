@@ -1,0 +1,55 @@
+version: 1
+profiles:
+  smoke:    {warmup: 0, repeat: 1}
+  quick:    {warmup: 1, repeat: 3}
+  standard: {warmup: 1, repeat: 7}
+
+# Run each required preparation step once, outside Hyperfine.
+fixtures:
+  mesh:
+    - [bz_mesh.epm, --mode, conduction, --level, 0, --mesh, 0.3, --bz-domain, full, --nogui, -o, bz_geometry.msh]
+    - [bz_bands.epm, -f, bz_geometry.msh, -m, Si, -c, 2, -v, 4, -n, 10, --bz-domain, full, -j, 1, -o, bz_bands.msh]
+  rates:
+    - [scattering_elph_fbmc.epm, -f, bz_bands.msh, -m, Si, --carrier, electron,
+       --phonon-params, fischetti, --bz-domain, full, -c, 2, -v, 0, -T, 300,
+       -E, 0.5, -j, 1, -w, --rates-only, --skip-mesh-vtk, --export-rates, --rates-out, rates.csv]
+
+cases:
+  epm_bands:
+    # Number of k-points on the symmetry path
+    sizes: {smoke: 100, quick: 500, standard: 2000}
+    args: [-m, Si, -p, LGX, -b, 8, -n, 10, -N, "{size}", -j, "{threads}", -r, out]
+
+  bz_dos:
+    fixtures: [mesh]
+    # Number of energy samples per band
+    sizes: {smoke: 50, quick: 200, standard: 1000}
+    args: [-f, "{fixtures}/bz_bands.msh", -m, Si, -c, 2, -v, 4, --bz-domain, full,
+           -j, "{threads}", -e, "{size}"]
+
+  bulk_admc:
+    # Bulk sizes are particle counts.
+    sizes: {smoke: 1000, quick: 10000, standard: 100000}
+    args: [-p, electron, -N, "{size}", -T, 300, --doping, 1e16, --Ex, 1000,
+           -t, 1e-11, --dt, 1e-13, --seed, 1234, -d, out]
+
+  bulk_pbmc:
+    sizes: {smoke: 500, quick: 5000, standard: 50000}
+    args: [-m, Si, -p, electron, --runner, self-scattering, -N, "{size}", -T, 300,
+           --Ex, 10000, -t, 2e-12, -e, 0.6, -j, "{threads}", -d, out]
+
+  bulk_fbmc:
+    fixtures: [mesh, rates]
+    sizes: {smoke: 100, quick: 2000, standard: 20000}
+    args: [-f, "{fixtures}/bz_bands.msh", -p, "{fixtures}/rates.csv", -m, Si,
+           --carrier, electron, --phonon-params, fischetti, --bz-domain, full,
+           -c, 2, -v, 0, -N, "{size}", -j, "{threads}", -T, 300, -e, 0.5, -t, 2e-12,
+           --warmup, 0.2, --Ex, 1000, --seed, 1234, --disable-impact-ionization,
+           --skip-mesh-vtk, -d, out]
+
+  device_pbmc:
+    # Simulated time in seconds
+    sizes: {smoke: 2e-16, quick: 1e-15, standard: 5e-15}
+    args: [-c, "{root}/examples/PBMC/PN/pn_reverse.yaml", --set, "run.seed=1234",
+           --set, "run.threads={threads}", --set, "simulation.final_time_s={size}",
+           --set, "output.visualization.enabled=false", --set, "run.output_directory={output}"]

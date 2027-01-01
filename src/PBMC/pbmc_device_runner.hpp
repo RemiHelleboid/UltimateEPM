@@ -11,6 +11,8 @@
 
 #pragma once
 
+#include "device_result.hpp"
+
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -28,7 +30,6 @@ struct self_consistent_device_pbmc_run_config {
     std::string              material_symbol = "Si";
     std::string              output_dir;
     std::string              simulation_name = "self_consistent_PBMC";
-    std::string              command_line;
     std::vector<std::string> collecting_contacts;
 
     mesh::vector3 starting_position{0.0, 0.0, 0.0};
@@ -41,6 +42,6 @@ struct self_consistent_device_pbmc_run_config {
     options_self_consistent_device_pbmc_3d self_consistent_options_3d{};
 };
 
-void run_self_consistent_device_pbmc_simulation(const self_consistent_device_pbmc_run_config& config);
+device_io::RunResult run_self_consistent_device_pbmc_simulation(const self_consistent_device_pbmc_run_config& config, device_io::RunOutputs outputs = {});
 
 }  // namespace uepm::PBMC

@@ -9,6 +9,8 @@
  *
  */
 
+#include "device_visualization.hpp"
+#include "device_trajectories.hpp"
 #include "pbmc_self_consistent_device_simulation_2d.hpp"
 
 #include <fmt/core.h>
@@ -49,12 +51,6 @@ void self_consistent_device_pbmc_simulation_2d::validate_self_consistent_options
         throw std::invalid_argument("Poisson frequency must be positive.");
     }
     m_self_consistent_options.validate();
-}
-
-double self_consistent_device_pbmc_simulation_2d::current_density_cell_volume_m3(const mesh::element& element) const {
-    const double area_um2             = std::abs(element.get_measure());
-    const double effective_volume_um3 = area_um2 * m_self_consistent_options.m_effective_depth_um;
-    return effective_volume_um3 * std::pow(uepm::units::micron_to_meter, 3);
 }
 
 /**
@@ -674,9 +670,6 @@ void self_consistent_device_pbmc_simulation_2d::run_self_consistent_transport_si
     const std::size_t total_iterations =
         static_cast<std::size_t>(std::ceil(m_simulation_options.m_t_max / m_simulation_options.m_time_step));
 
-    std::string  history_filename = initialize_simulation_history_file();
-    std::fstream stream(history_filename, std::ios::app);
-
     fmt::print("START 2D SELF-CONSISTENT PBMC SIMULATION\n");
     fmt::print("Total iterations: {}\n", total_iterations);
     fmt::print("Electric field mode: {}\n",
@@ -699,7 +692,6 @@ void self_consistent_device_pbmc_simulation_2d::run_self_consistent_transport_si
         !common_options().m_frozen_field_mode && common_options().m_nonlinear_steady_state_poisson
             ? common_options().m_nonlinear_poisson_warmup_steps
             : 0;
-    bool terminated_early = false;
 
     const auto finalize_poisson_batch = [&](double sample_time_s) {
         if (common_options().m_frozen_field_mode) {
@@ -736,17 +728,25 @@ void self_consistent_device_pbmc_simulation_2d::run_self_consistent_transport_si
             common_options().m_nonlinear_steady_state_poisson ? common_options().m_nonlinear_poisson_warmup_steps : 0;
     };
 
+    const auto export_frame = [&](bool final = false) {
+        if (m_trajectories) m_trajectories->sample(m_state.m_iteration, m_state.m_time_s, [&](auto& sink) { write_pbmc_particles(sink); });
+        if (!m_visualization || !m_visualization->due(m_state.m_iteration, final)) return;
+        // Refresh the plotted gradient without replacing the transport field.
+        m_poisson_solver.add_solution_to_mesh_functions("PoissonSolution", false);
+        m_device.get_p_mesh()->create_gradient_function("PoissonSolution", "PoissonSolution_gradient");
+        m_visualization->frame(m_state.m_iteration, m_state.m_time_s, *m_device.get_p_mesh(),
+                               [&](auto& sink) { write_pbmc_particles(sink); });
+    };
+    export_frame();
     while (m_state.m_iteration < total_iterations) {
         if (m_state.m_iteration > 10 && m_simulation_options.m_stop_simu_when_no_electron_remaining &&
             get_number_electrons() == 0 && !has_pending_scheduled_particle_injection()) {
             fmt::print("Stop: no electrons remaining in device.\n");
-            terminated_early = true;
             break;
         }
 
         if (has_reached_particle_limit()) {
             fmt::print("Stop: hard particle limit reached.\n");
-            terminated_early = true;
             break;
         }
 
@@ -789,10 +789,9 @@ void self_consistent_device_pbmc_simulation_2d::run_self_consistent_transport_si
         probe_ramo_current_hole     = currents.probe_hole;
         probe_ramo_current          = probe_ramo_current_electron + probe_ramo_current_hole;
 
-        const bool should_update_poisson =
-            !common_options().m_frozen_field_mode && poisson_sample_count == poisson_frequency();
-
-        if (should_update_poisson) {
+        // A final partial batch can inject carriers. Include them in both history and the restart state.
+        const bool last_step = m_state.m_iteration + 1 == total_iterations;
+        if (poisson_sample_count > 0 && (poisson_sample_count == poisson_frequency() || last_step)) {
             const double poisson_sample_time_s = m_state.m_time_s + m_simulation_options.m_time_step;
             finalize_poisson_batch(poisson_sample_time_s);
         }
@@ -833,41 +832,24 @@ void self_consistent_device_pbmc_simulation_2d::run_self_consistent_transport_si
             net_contact_currents_A(),
             cumulative_injected_contact_charges_C(),
             cumulative_net_contact_charges_C());
-
-        // Periodic checkpoint. The complete in-memory history overwrites this
-        // file after the loop finishes successfully or stops early.
-        if (m_state.m_iteration % 10 == 0) {
-            m_simulation_history.append_last_iter_to_csv(stream);
+        if (m_history_writer) {
+            publish_history(get_total_electron_weight(), get_total_hole_weight(), common_options().m_frozen_field_mode);
         }
+
         if (m_state.m_iteration == 1 ||
             m_state.m_iteration % static_cast<std::size_t>(m_simulation_options.m_frequency_export_trajectory) == 0) {
-            fmt::print("\rExported iteration at time {:<10.3e}ps - {:>9d} / {} ({:.1f}%) -- number of particles: {}",
+            fmt::print("\rIteration at time {:<10.3e}ps - {:>9d} / {} ({:.1f}%) -- number of particles: {}",
                        m_state.m_time_s * 1e12,
                        m_state.m_iteration,
                        total_iterations,
                        static_cast<double>(m_state.m_iteration) / static_cast<double>(total_iterations) * 100.0,
                        m_list_particles.size());
             std::fflush(stdout);
-            stream.flush();
-            if (m_simulation_options.m_export_time_step) {
-                constexpr bool add_gradient = true;
-                m_poisson_solver.add_solution_to_mesh_functions("PoissonSolution", add_gradient);
-                export_current_state();
-            }
         }
+        export_frame();
     }
-
-    if (!common_options().m_frozen_field_mode && !terminated_early && poisson_sample_count > 0) {
-        finalize_poisson_batch(m_state.m_time_s);
-    }
-    stream.close();
-    m_simulation_history.export_to_csv(history_filename);
-    constexpr bool add_gradient = true;
-    m_poisson_solver.add_solution_to_mesh_functions("PoissonSolution", add_gradient);
-    export_current_state();
+    export_frame(true);
     fmt::print("END 2D SELF-CONSISTENT PBMC SIMULATION\n");
 }
-
-void self_consistent_device_pbmc_simulation_2d::export_current_state() { export_current_snapshot(); }
 
 }  // namespace uepm::PBMC

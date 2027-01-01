@@ -21,7 +21,8 @@ std::filesystem::path write_contact_config(const std::string& contents) {
 TEST_CASE("PBMC config enables event-driven scattering with a geometry substep") {
     const auto path = write_contact_config(R"(
 input: {device_mesh: device.msh}
-simulation: {frozen_field_mode: true, geometry_subsegment_time_s: 2.0e-16}
+poisson: {enabled: false}
+simulation: {geometry_subsegment_time_s: 2.0e-16}
 transport: {scattering_mode: event_driven}
 contacts:
   voltages_V: {anode: 0.0, cathode: 0.0}
@@ -57,8 +58,7 @@ contacts:
 quench_circuit:
   enabled: false
 output:
-  export_time_steps: true
-  export_frequency: 7
+  visualization: {enabled: true, frequency: 7}
   contact_current_window_s: 2.0e-13
 )");
 
@@ -83,7 +83,7 @@ input:
   device_mesh: pn.msh
 simulation:
   time_step_s: 1.0e-16
-  poisson_frequency: 2
+poisson: {frequency: 2}
 contacts:
   voltages_V:
     anode: 0.0
@@ -135,8 +135,8 @@ TEST_CASE("PBMC frozen field mode accepts a closed device without collecting con
     const auto path = write_contact_config(R"(
 input:
   device_mesh: pn.msh
-simulation:
-  frozen_field_mode: true
+poisson:
+  enabled: false
 contacts:
   voltages_V:
     anode: 0.0
@@ -239,8 +239,8 @@ TEST_CASE("PBMC config enables shared frozen zero-field mode") {
     const auto path = write_contact_config(R"(
 input:
   device_mesh: pn.msh
-simulation:
-  frozen_field_mode: true
+poisson:
+  enabled: false
 contacts:
   voltages_V:
     anode: 0.0

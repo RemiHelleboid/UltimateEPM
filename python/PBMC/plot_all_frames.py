@@ -39,7 +39,7 @@ PARTICLE_PREFIX = "particles_"
 
 @dataclass(frozen=True)
 class FramePair:
-    trajectory_dir: Path
+    visualization_dir: Path
     step: str
     mesh_path: Path
     particle_path: Path
@@ -48,8 +48,8 @@ class FramePair:
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Recursively find trajectory/mesh/mesh_<step>.vtu and "
-            "trajectory/particles/particles_<step>.vtp pairs and render each pair "
+            "Recursively find visualization/mesh/mesh_<step>.vtu and "
+            "visualization/particles/particles_<step>.vtp pairs and render each pair "
             "as a PNG."
         )
     )
@@ -57,7 +57,7 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument(
         "--output-dir-name",
         default="png",
-        help="Output directory created inside each trajectory directory (default: png).",
+        help="Output directory created inside each visualization directory (default: png).",
     )
     parser.add_argument("--field", default="PoissonSolution", help="Mesh point-data field.")
     parser.add_argument(
@@ -110,9 +110,9 @@ def discover_frame_pairs(root: Path) -> tuple[list[FramePair], list[Path]]:
     unmatched: list[Path] = []
 
     for mesh_dir in sorted(path for path in root.rglob("mesh") if path.is_dir()):
-        trajectory_dir = mesh_dir.parent
-        particle_dir = trajectory_dir / "particles"
-        if trajectory_dir.name != "trajectory" or not particle_dir.is_dir():
+        visualization_dir = mesh_dir.parent
+        particle_dir = visualization_dir / "particles"
+        if visualization_dir.name != "visualization" or not particle_dir.is_dir():
             continue
 
         meshes: dict[str, Path] = {}
@@ -128,7 +128,7 @@ def discover_frame_pairs(root: Path) -> tuple[list[FramePair], list[Path]]:
 
         common_steps = sorted(meshes.keys() & particles.keys())
         pairs.extend(
-            FramePair(trajectory_dir, step, meshes[step], particles[step])
+            FramePair(visualization_dir, step, meshes[step], particles[step])
             for step in common_steps
         )
         unmatched.extend(meshes[step] for step in sorted(meshes.keys() - particles.keys()))
@@ -210,7 +210,7 @@ def main() -> int:
         or output_dir_name.is_absolute()
         or ".." in output_dir_name.parts
     ):
-        LOGGER.error("--output-dir-name must stay inside each trajectory directory.")
+        LOGGER.error("--output-dir-name must stay inside each visualization directory.")
         return 1
 
     pairs, unmatched = discover_frame_pairs(root)
@@ -226,7 +226,7 @@ def main() -> int:
     failed = 0
     for index, pair in enumerate(pairs, start=1):
         output_path = (
-            pair.trajectory_dir / args.output_dir_name / f"frame_{pair.step}.png"
+            pair.visualization_dir / args.output_dir_name / f"frame_{pair.step}.png"
         )
         if output_path.exists() and not args.overwrite:
             LOGGER.info("Skipping existing %s", output_path)

@@ -1,3 +1,6 @@
+#include "device_visualization.hpp"
+#include "device_trajectories.hpp"
+#include "device_history.hpp"
 #include "hbmc_device_simulation.hpp"
 
 #include <fmt/core.h>
@@ -119,56 +122,25 @@ std::ofstream open_output(const std::filesystem::path& path) {
 
 const char* model_name(bool full_band) { return full_band ? "FBMC" : "PBMC"; }
 
-void write_snapshot_row(std::ostream& out, const carrier_snapshot& state) {
-    const auto& p = state.position_um;
-    const auto& v = state.velocity_m_per_s;
-    out << state.time_s << ',' << p.x() << ',' << p.y() << ',' << p.z() << ',' << v.x() << ',' << v.y() << ','
-        << v.z() << ',' << state.energy_eV << ',' << model_name(state.full_band);
+void write_particles(const hbmc_device_simulation& simulation, device_io::ParticleSink& out) {
+    for (const auto& carrier : simulation.carriers()) {
+        if (!carrier.collected_contact) {
+            const auto s = carrier.snapshot();
+            device_io::ParticleState row{carrier.id, carrier.type == particle_type::hole, carrier.weight, simulation.time_s(),
+                device_io::Components::from(s.position_um), device_io::Components::from(s.velocity_m_per_s)};
+            if (const auto* fb = std::get_if<fbmc::particle>(&carrier.transport_state)) {
+                row.from_fbmc(fb->state());
+                row.last_pbmc_valley = carrier.last_pbmc_valley;
+            } else {
+                row.from_pbmc(std::get<PBMC::pbmc_particle>(carrier.transport_state).state());
+            }
+            out.write(row, carrier.element);
+        }
+    }
 }
 
-void write_particles_vtp(const std::filesystem::path& path, const std::vector<hbmc_carrier>& carriers) {
-    std::vector<const hbmc_carrier*> active;
-    for (const auto& carrier : carriers) {
-        if (!carrier.collected_contact) active.push_back(&carrier);
-    }
-    auto out = open_output(path);
-    const auto count = active.size();
-    out << "<?xml version=\"1.0\"?>\n<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
-        << "<PolyData><Piece NumberOfPoints=\"" << count << "\" NumberOfVerts=\"" << count
-        << "\" NumberOfLines=\"0\" NumberOfStrips=\"0\" NumberOfPolys=\"0\">\n"
-           "<PointData Scalars=\"energy_eV\" Vectors=\"velocity_m_per_s\" GlobalIds=\"particle_index\">\n";
-    const auto array = [&](const char* name, const char* type, auto value) {
-        out << "<DataArray type=\"" << type << "\" Name=\"" << name << "\" format=\"ascii\">\n";
-        for (const auto* carrier : active) out << value(*carrier) << ' ';
-        out << "\n</DataArray>\n";
-    };
-    array("particle_index", "Int64", [](const auto& c) { return c.id; });
-    array("particle_type", "Int32", [](const auto& c) { return c.type == particle_type::electron ? 0 : 1; });
-    array("weight", "Float64", [](const auto& c) { return c.weight; });
-    array("time_s", "Float64", [](const auto& c) { return c.snapshot().time_s; });
-    array("energy_eV", "Float64", [](const auto& c) { return c.snapshot().energy_eV; });
-    array("transport_model", "UInt8", [](const auto& c) { return c.snapshot().full_band ? 1 : 0; });
-    out << "<DataArray type=\"Float64\" Name=\"velocity_m_per_s\" NumberOfComponents=\"3\" format=\"ascii\">\n";
-    for (const auto* carrier : active) {
-        const auto v = carrier->snapshot().velocity_m_per_s;
-        out << v.x() << ' ' << v.y() << ' ' << v.z() << '\n';
-    }
-    out << "</DataArray></PointData>\n<Points><DataArray type=\"Float64\" NumberOfComponents=\"3\" format=\"ascii\">\n";
-    for (const auto* carrier : active) {
-        const auto p = carrier->snapshot().position_um;
-        out << p.x() << ' ' << p.y() << ' ' << p.z() << '\n';
-    }
-    out << "</DataArray></Points>\n<Verts><DataArray type=\"Int64\" Name=\"connectivity\" format=\"ascii\">\n";
-    for (std::size_t i = 0; i < count; ++i) out << i << ' ';
-    out << "\n</DataArray><DataArray type=\"Int64\" Name=\"offsets\" format=\"ascii\">\n";
-    for (std::size_t i = 0; i < count; ++i) out << i + 1 << ' ';
-    out << "\n</DataArray></Verts></Piece></PolyData></VTKFile>\n";
-    out.close();
-}
-
-void write_csv_results(const std::filesystem::path& directory, const hbmc_device_simulation& simulation,
-                       bool keep_history) {
-    auto transfers = open_output(directory / "band_transfers.csv");
+void write_csv_results(const std::filesystem::path& directory, const hbmc_device_simulation& simulation) {
+    auto transfers = open_output(directory / "diagnostics/band_transfers.csv");
     transfers << "particle_index,weight,time_s,x_um,y_um,z_um,source,destination,source_energy_eV,"
                  "destination_energy_eV,particle_type\n";
     for (const auto& transfer : simulation.transfers()) {
@@ -181,30 +153,16 @@ void write_csv_results(const std::filesystem::path& directory, const hbmc_device
     }
     transfers.close();
 
-    constexpr auto state_header = "time_s,x_um,y_um,z_um,vx_m_per_s,vy_m_per_s,vz_m_per_s,energy_eV,transport_model";
-    auto final = open_output(directory / "final_particles.csv");
-    final << "particle_index,weight," << state_header << ",collected_contact,particle_type\n";
-    if (keep_history) std::filesystem::create_directories(directory / "trajectories");
-    for (const auto& carrier : simulation.carriers()) {
-        final << carrier.id << ',' << carrier.weight << ',';
-        write_snapshot_row(final, carrier.snapshot());
-        final << ',' << std::quoted(carrier.collected_contact.value_or("")) << ',' << carrier_name(carrier.type) << '\n';
-        if (keep_history) {
-            auto trajectory = open_output(directory / "trajectories" / fmt::format("particle_{}.csv", carrier.id));
-            trajectory << state_header << '\n';
-            for (const auto& sample : carrier.history) {
-                write_snapshot_row(trajectory, sample);
-                trajectory << '\n';
-            }
-            trajectory.close();
-        }
-    }
-    final.close();
+    device_io::ParticleWriter final(directory / device_io::particle_file);
+    write_particles(simulation,final);
+    final.finish();
 }
 
 }  // namespace
 
-void run_hbmc_device(const hbmc_device_config& input_config) {
+device_io::RunResult run_hbmc_device(const hbmc_device_config& input_config, device_io::RunOutputs outputs) {
+    auto* writer = outputs.history;
+    auto* visualization = outputs.visualization;
     auto config = input_config;
     const physics::material_repository repository = config.device.m_material_root.empty()
         ? physics::material_repository{} : physics::material_repository{config.device.m_material_root};
@@ -269,59 +227,59 @@ void run_hbmc_device(const hbmc_device_config& input_config) {
     if (self_consistent) simulation.enable_self_consistency(repository.load_all_materials());
 
     const std::filesystem::path directory(device_config.m_output_directory);
-    std::filesystem::create_directories(directory / "particles");
-    std::filesystem::create_directories(directory / "mesh");
-    std::vector<file::vtk_time_series_record> mesh_frames;
-    if (!self_consistent) {
-        file::export_as_vtu(*mesh, (directory / "mesh" / "mesh.vtu").string());
-        mesh_frames.push_back({simulation.time_s(), "mesh.vtu"});
-    }
-    fbmc::write_device_paraview_scene(directory, "transport_model", std::pair{0.0, 1.0});
-
+    std::filesystem::create_directories(directory);
     double time_s = simulation.time_s();
     std::size_t step = static_cast<std::size_t>(std::llround(time_s / options.m_time_step_s));
-    std::vector<file::vtk_time_series_record> frames;
-    const auto export_frame = [&](bool refresh_mesh = false) {
-        const bool duplicate = !frames.empty() && frames.back().m_time_s == time_s;
-        if (self_consistent && (!duplicate || refresh_mesh)) {
-            const auto filename = fmt::format("mesh_{:012d}.vtu", step);
-            file::export_as_vtu(*mesh, (directory / "mesh" / filename).string());
-            if (!duplicate) mesh_frames.push_back({time_s, filename});
-        }
-        if (duplicate) return;
-        const auto filename = fmt::format("particles_{:012d}.vtp", step);
-        write_particles_vtp(directory / "particles" / filename, simulation.carriers());
-        frames.push_back({time_s, filename});
+    simulation.set_trajectories(outputs.trajectories);
+    const auto export_frame = [&](bool final = false) {
+        if (outputs.trajectories) outputs.trajectories->sample(step, time_s, [&](auto& sink) { write_particles(simulation, sink); });
+        if (!visualization || !visualization->due(step, final)) return;
+        visualization->frame(step, time_s, *mesh, [&](auto& sink) { write_particles(simulation, sink); });
     };
-    auto history = open_output(directory / "history.csv");
-    history << "time_s,step,pbmc_electrons,fbmc_electrons,collected_electrons,band_transfers,"
-               "pbmc_holes,fbmc_holes,collected_holes,injected_electrons,injected_holes,"
-               "impact_ionization_events,"
-               "pbmc_compute_time_s,fbmc_compute_time_s,pbmc_particle_operations,fbmc_particle_operations,"
-               "pbmc_compute_time_per_particle_operation_s,fbmc_compute_time_per_particle_operation_s\n";
-    struct species_counts { std::size_t pbmc{}, fbmc{}, collected{}; };
+    struct species_counts { std::size_t pbmc{}, fbmc{}, collected{}; double weight{}, energy{}; };
     species_counts electrons, holes;
     const auto record = [&] {
         electrons = {};
         holes = {};
         for (const auto& carrier : simulation.carriers()) {
             auto& count = carrier.type == particle_type::electron ? electrons : holes;
-            if (carrier.collected_contact) ++count.collected;
-            else if (carrier.snapshot().full_band) ++count.fbmc;
+            if (carrier.collected_contact) {
+                ++count.collected;
+                continue;
+            }
+            const auto snapshot = carrier.snapshot();
+            if (snapshot.full_band) ++count.fbmc;
             else ++count.pbmc;
+            count.weight += carrier.weight;
+            count.energy += carrier.weight * snapshot.energy_eV;
         }
-        const auto compute_times = simulation.compute_times();
-        history << time_s << ',' << step << ',' << electrons.pbmc << ',' << electrons.fbmc << ',' << electrons.collected
-                << ',' << simulation.transfers().size() << ',' << holes.pbmc << ',' << holes.fbmc << ',' << holes.collected
-                << ',' << simulation.injected_electrons() << ',' << simulation.injected_holes()
-                << ',' << simulation.impact_ionization_events()
-                << ',' << compute_times.pbmc_s << ',' << compute_times.fbmc_s
-                << ',' << compute_times.pbmc_particle_operations << ',' << compute_times.fbmc_particle_operations
-                << ',' << compute_times.pbmc_s_per_particle_operation()
-                << ',' << compute_times.fbmc_s_per_particle_operation() << '\n';
+        if (writer) {
+            device_io::HistorySample row;
+            row.time_s = time_s;
+            row.step = step;
+            row.electrons = electrons.pbmc + electrons.fbmc;
+            row.holes = holes.pbmc + holes.fbmc;
+            row.electron_weight = electrons.weight;
+            row.hole_weight = holes.weight;
+            if (electrons.weight > 0) row.electron_energy_eV = electrons.energy / electrons.weight;
+            if (holes.weight > 0) row.hole_energy_eV = holes.energy / holes.weight;
+            row.impact_events = simulation.impact_ionization_events();
+            if (self_consistent) {
+                for (const auto& [name, voltage] : device_config.m_poisson.contact_voltages_V) row.contacts[name].voltage_V = voltage;
+            }
+            for (const auto& [name, charge] : simulation.contact_charges()) row.contacts[name].charge = charge;
+            const auto times = simulation.compute_times();
+            row.hybrid = device_io::HybridDiagnostics{
+                electrons.pbmc, electrons.fbmc, holes.pbmc, holes.fbmc,
+                electrons.collected, holes.collected, simulation.injected_electrons(), simulation.injected_holes(),
+                simulation.transfers().size(), times.pbmc_s, times.fbmc_s,
+                times.pbmc_particle_operations, times.fbmc_particle_operations,
+                times.pbmc_s_per_particle_operation(), times.fbmc_s_per_particle_operation()};
+            writer->record(row);
+        }
     };
     record();
-    if (device_config.m_export_time_steps && device_config.m_export_frequency > 0) export_frame();
+    export_frame();
     fmt::print("{} HBMC transport started: {} electrons, {} holes | candidate rate {:.6g} s^-1 "
                "| FBMC impact ionization {} | pair creation {}\n",
                self_consistent ? "Self-consistent" : "Frozen-field", electrons.pbmc + electrons.fbmc,
@@ -345,10 +303,7 @@ void run_hbmc_device(const hbmc_device_config& input_config) {
         simulation.advance(next_time_s);
         time_s = next_time_s;
         record();
-        if (device_config.m_export_time_steps && device_config.m_export_frequency > 0 &&
-            step % device_config.m_export_frequency == 0) {
-            export_frame();
-        }
+        if (time_s < options.m_final_time_s && can_transport()) export_frame();
         const auto now = clock::now();
         if (now - last_report >= std::chrono::seconds(2)) {
             fmt::print("HBMC progress: {:.1f}% | step {} | {} electrons, {} holes | {} transfers | {} impact events | elapsed {:.1f} s\n",
@@ -359,13 +314,9 @@ void run_hbmc_device(const hbmc_device_config& input_config) {
             last_report = now;
         }
     }
-    history.close();
     simulation.finalize_electrostatics();
     export_frame(true);
-    file::write_vtk_time_collection(directory / "mesh" / "mesh.pvd", std::move(mesh_frames));
-    file::write_vtk_time_collection(directory / "particles" / "particles.pvd", std::move(frames));
-    write_particles_vtp(directory / "final_particles.vtp", simulation.carriers());
-    write_csv_results(directory, simulation, options.m_keep_particle_history);
+    write_csv_results(directory, simulation);
     const auto compute_times = simulation.compute_times();
     const double model_compute_time_s = compute_times.pbmc_s + compute_times.fbmc_s;
     const double pbmc_percent = model_compute_time_s > 0.0 ? 100.0 * compute_times.pbmc_s / model_compute_time_s : 0.0;
@@ -381,6 +332,12 @@ void run_hbmc_device(const hbmc_device_config& input_config) {
                time_s * 1.0e12, electrons.pbmc + electrons.fbmc, holes.pbmc + holes.fbmc,
                simulation.injected_electrons(), simulation.injected_holes(), electrons.collected, holes.collected,
                simulation.transfers().size(), simulation.impact_ionization_events(), directory.string());
+    outputs.record_mesh(*mesh);
+    outputs.results["band_transfers"] = simulation.transfers().size();
+    outputs.results["impact_ionization_events"] = simulation.impact_ionization_events();
+    outputs.results["pbmc_compute_s"] = compute_times.pbmc_s;
+    outputs.results["fbmc_compute_s"] = compute_times.fbmc_s;
+    return {time_s, step, electrons.pbmc + electrons.fbmc, holes.pbmc + holes.fbmc};
 }
 
 }  // namespace uepm::hbmc

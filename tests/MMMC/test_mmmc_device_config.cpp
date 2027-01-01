@@ -19,8 +19,8 @@ std::filesystem::path write_mmmc_config(const std::string& contents) {
 constexpr auto minimal_mmmc_config = R"(
 input:
   device_mesh: device.msh
-simulation:
-  frozen_field_mode: true
+poisson:
+  enabled: false
 contacts:
   voltages_V:
     anode: 0.0
@@ -28,7 +28,8 @@ contacts:
     anode: true
   ramo_electrode: anode
 mmmc:
-  pbmc_bbox_um:
+  box_method: PBMC
+  transport_bbox_um:
     x_min: 0.0
     x_max: 1.0
     y_min: 0.0
@@ -49,8 +50,8 @@ TEST_CASE("MMMC frozen field mode accepts a closed device without collecting con
     const auto path = write_mmmc_config(R"(
 input:
   device_mesh: device.msh
-simulation:
-  frozen_field_mode: true
+poisson:
+  enabled: false
 contacts:
   voltages_V:
     anode: 0.0
@@ -76,16 +77,15 @@ mmmc:
 
 TEST_CASE("MMMC command-line override controls frozen zero-field mode") {
     const auto config = uepm::MMMC::load_device_mmmc_config(write_mmmc_config(minimal_mmmc_config),
-                                                            {"simulation.frozen_field_mode=false"});
+                                                            {"poisson.enabled=true"});
 
     CHECK_FALSE(config.self_consistent_options_2d.m_common.m_frozen_field_mode);
 }
 
-TEST_CASE("MMMC accepts the legacy MMMC-only frozen field alias") {
-    const auto config =
-        uepm::MMMC::load_device_mmmc_config(write_mmmc_config(minimal_mmmc_config), {"mmmc.frozen_field_mode=false"});
-
-    CHECK_FALSE(config.self_consistent_options_2d.m_common.m_frozen_field_mode);
+TEST_CASE("MMMC rejects retired aliases") {
+    const auto path = write_mmmc_config(minimal_mmmc_config);
+    CHECK_THROWS_AS(uepm::MMMC::load_device_mmmc_config(path, {"mmmc.frozen_field_mode=false"}), std::invalid_argument);
+    CHECK_THROWS_AS(uepm::MMMC::load_device_mmmc_config(path, {"mmmc.pbmc_bbox_um.x_min=1"}), std::invalid_argument);
 }
 
 TEST_CASE("MMMC config selects ADMC inside the generalized transport box") {
@@ -116,7 +116,7 @@ mmmc:
     CHECK(policy.method_for_position({0.0, 0.0, 0.0}) == uepm::MMMC::transport_method::pbmc);
 }
 
-TEST_CASE("MMMC legacy pbmc_bbox_um remains PBMC-inside") {
+TEST_CASE("MMMC transport box selects PBMC inside") {
     const auto  config = uepm::MMMC::load_device_mmmc_config(write_mmmc_config(minimal_mmmc_config));
     const auto& policy = config.self_consistent_options_2d.m_policy;
 
@@ -128,8 +128,8 @@ TEST_CASE("MMMC config loads and overrides directional crossing acceptances") {
     const auto path = write_mmmc_config(R"(
 input:
   device_mesh: device.msh
-simulation:
-  frozen_field_mode: true
+poisson:
+  enabled: false
 contacts:
   voltages_V:
     anode: 0.0

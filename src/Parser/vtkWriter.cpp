@@ -10,6 +10,7 @@
  */
 
 #include "vtkWriter.hpp"
+#include "vtk_xml.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -159,185 +160,79 @@ void export_as_vtu(const mesh::mesh& mesh, const std::string& filename) {
     export_as_vtu(mesh, filename, {});
 }
 
-void export_as_vtu(const mesh::mesh& mesh, const std::string& filename,
-                   std::span<const device_cell_diagnostics> diagnostics) {
+void export_as_vtu(const mesh::mesh&                        mesh,
+                   const std::string&                       filename,
+                   std::span<const device_cell_diagnostics> diagnostics,
+                   bool                                     binary,
+                   bool                                     averages) {
     const auto list_bulk_elements = mesh.get_list_bulk_element();
     if (!diagnostics.empty() && diagnostics.size() != list_bulk_elements.size()) {
         throw std::invalid_argument("VTU diagnostics must match the number of mesh cells");
     }
-    std::ofstream file(filename);
-
-    if (!file.is_open()) {
-        throw std::runtime_error("Could not open VTU file: " + filename);
-    }
-
-    file << std::setprecision(std::numeric_limits<double>::max_digits10);
-
-    const auto list_vertices      = mesh.get_list_vertices();
-
-    const std::size_t number_points = list_vertices.size();
-    const std::size_t number_cells  = list_bulk_elements.size();
-
-    const int dimension = mesh.get_dimension();
-    const int cell_type = (dimension == 2) ? VTK_TRIANGLE : VTK_TETRA;
-
-    file << "<?xml version=\"1.0\"?>\n";
-    file << "<VTKFile type=\"UnstructuredGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n";
-    file << "  <UnstructuredGrid>\n";
-    file << "    <Piece NumberOfPoints=\"" << number_points << "\" NumberOfCells=\"" << number_cells << "\">\n";
-
-    file << "      <Points>\n";
-    file << "        <DataArray type=\"Float64\" NumberOfComponents=\"3\" format=\"ascii\">\n";
-    file << "          ";
-    for (const auto& vertex : list_vertices) {
-        file << vertex.x() << ' ' << vertex.y() << ' ' << vertex.z() << ' ';
-    }
-    file << "\n";
-    file << "        </DataArray>\n";
-    file << "      </Points>\n";
-
-    file << "      <Cells>\n";
-
-    file << "        <DataArray type=\"Int64\" Name=\"connectivity\" format=\"ascii\">\n";
-    file << "          ";
-    for (const auto& element : list_bulk_elements) {
-        for (const auto& vertex_index : element->get_vertices_index()) {
-            file << static_cast<long long>(vertex_index) << ' ';
+    const auto& vertices = mesh.get_list_vertices();
+    const auto  cells    = list_bulk_elements.size();
+    const auto  width    = get_number_vertices_per_elements(mesh.get_dimension());
+    VtkXml      out(filename, "UnstructuredGrid", binary);
+    auto&       xml = out.xml;
+    xml << "<Piece NumberOfPoints=\"" << vertices.size() << "\" NumberOfCells=\"" << cells << "\">\n<Points>\n";
+    out.array(
+        "position_um",
+        vertices.size(),
+        [&](auto i) { return mesh::vector3{vertices[i].x(), vertices[i].y(), vertices[i].z()}; },
+        3);
+    xml << "</Points>\n<Cells>\n";
+    std::vector<std::int64_t> indices;
+    indices.reserve(cells * width);
+    for (const auto& cell : list_bulk_elements) {
+        const auto& ids = cell->get_vertices_index();
+        if (ids.size() != static_cast<std::size_t>(width)) {
+            throw std::invalid_argument("Expected simplex mesh for VTU export");
         }
+        indices.insert(indices.end(), ids.begin(), ids.end());
     }
-    file << "\n";
-    file << "        </DataArray>\n";
-
-    file << "        <DataArray type=\"Int64\" Name=\"offsets\" format=\"ascii\">\n";
-    file << "          ";
-    std::size_t offset = 0;
-    for (const auto& element : list_bulk_elements) {
-        offset += element->get_vertices_index().size();
-        file << static_cast<long long>(offset) << ' ';
-    }
-    file << "\n";
-    file << "        </DataArray>\n";
-
-    file << "        <DataArray type=\"UInt8\" Name=\"types\" format=\"ascii\">\n";
-    file << "          ";
-    for (std::size_t i = 0; i < number_cells; ++i) {
-        file << cell_type << ' ';
-    }
-    file << "\n";
-    file << "        </DataArray>\n";
-
-    file << "      </Cells>\n";
-
-    const auto list_scalar_functions = mesh.get_list_scalar_functions();
-    const auto list_vector_functions = mesh.get_list_vector_functions();
-
-    std::vector<mesh::sp_scalar_function> scalar_vertex_functions;
-    std::vector<mesh::sp_scalar_function> scalar_cell_functions;
-    std::vector<mesh::sp_vector_function> vector_vertex_functions;
-    std::vector<mesh::sp_vector_function> vector_cell_functions;
-
-    for (const auto& scalar_function : list_scalar_functions) {
-        if (scalar_function->get_location_type() == mesh::DataLocationType::vertex) {
-            scalar_vertex_functions.push_back(scalar_function);
-        } else if (scalar_function->get_location_type() == mesh::DataLocationType::cell) {
-            scalar_cell_functions.push_back(scalar_function);
-        }
-    }
-
-    for (const auto& vector_function : list_vector_functions) {
-        if (vector_function->get_location_type() == mesh::DataLocationType::vertex) {
-            vector_vertex_functions.push_back(vector_function);
-        } else if (vector_function->get_location_type() == mesh::DataLocationType::cell) {
-            vector_cell_functions.push_back(vector_function);
-        }
-    }
-
-    file << "      <PointData>\n";
-
-    for (const auto& scalar_function : scalar_vertex_functions) {
-        const std::string field_name = scalar_function->get_name();
-
-        file << "        <DataArray type=\"Float64\" Name=\"" << field_name << "\" format=\"ascii\">\n";
-        file << "          ";
-        for (const auto& vertex : list_vertices) {
-            file << vertex.get_scalar_data(field_name) << ' ';
-        }
-        file << "\n";
-        file << "        </DataArray>\n";
-    }
-
-    for (const auto& vector_function : vector_vertex_functions) {
-        const std::string field_name = vector_function->get_name();
-
-        file << "        <DataArray type=\"Float64\" Name=\"" << field_name
-             << "\" NumberOfComponents=\"3\" format=\"ascii\">\n";
-        file << "          ";
-        for (const auto& vertex : list_vertices) {
-            const auto vector = vertex.get_vector_data(field_name);
-            file << vector.x() << ' ' << vector.y() << ' ' << vector.z() << ' ';
-        }
-        file << "\n";
-        file << "        </DataArray>\n";
-    }
-
-    file << "      </PointData>\n";
-
-    file << "      <CellData>\n";
-
-    for (const auto& scalar_function : scalar_cell_functions) {
-        const std::string field_name = scalar_function->get_name();
-
-        file << "        <DataArray type=\"Float64\" Name=\"" << field_name << "\" format=\"ascii\">\n";
-        file << "          ";
-        for (const auto& element : list_bulk_elements) {
-            file << element->get_scalar_data(field_name) << ' ';
-        }
-        file << "\n";
-        file << "        </DataArray>\n";
-    }
-
-    for (const auto& vector_function : vector_cell_functions) {
-        const std::string field_name = vector_function->get_name();
-
-        file << "        <DataArray type=\"Float64\" Name=\"" << field_name
-             << "\" NumberOfComponents=\"3\" format=\"ascii\">\n";
-        file << "          ";
-        for (const auto& element : list_bulk_elements) {
-            const auto vector = element->get_vector_data(field_name);
-            file << vector.x() << ' ' << vector.y() << ' ' << vector.z() << ' ';
-        }
-        file << "\n";
-        file << "        </DataArray>\n";
-    }
-
-    if (!diagnostics.empty()) {
-        const auto scalar = [&](const char* name, double device_cell_diagnostics::*member) {
-            file << "        <DataArray type=\"Float64\" Name=\"" << name << "\" format=\"ascii\">\n";
-            for (const auto& cell : diagnostics) file << cell.*member << ' ';
-            file << "\n        </DataArray>\n";
-        };
-        const auto vector = [&](const char* name, mesh::vector3 device_cell_diagnostics::*member) {
-            file << "        <DataArray type=\"Float64\" Name=\"" << name
-                 << "\" NumberOfComponents=\"3\" format=\"ascii\">\n";
-            for (const auto& cell : diagnostics) {
-                const auto& value = cell.*member;
-                file << value.x() << ' ' << value.y() << ' ' << value.z() << ' ';
+    out.array<std::int64_t>("connectivity", indices.size(), [&](auto i) { return indices[i]; });
+    out.array<std::int64_t>("offsets", cells, [&](auto i) { return (i + 1) * width; });
+    out.array<std::uint8_t>("types", cells, [&](auto) { return width == 3 ? VTK_TRIANGLE : VTK_TETRA; });
+    xml << "</Cells>\n";
+    const auto fields = [&](auto location, std::size_t count, auto at) {
+        for (const auto& field : mesh.get_list_scalar_functions()) {
+            if (field->get_location_type() != location) {
+                continue;
             }
-            file << "\n        </DataArray>\n";
+            const auto& name = field->get_name();
+            out.array(name, count, [&](auto i) { return at(i).get_scalar_data(name); });
+        }
+        for (const auto& field : mesh.get_list_vector_functions()) {
+            if (field->get_location_type() != location) {
+                continue;
+            }
+            const auto& name = field->get_name();
+            out.array(name, count, [&](auto i) { return at(i).get_vector_data(name); }, 3);
+        }
+    };
+    xml << "<PointData>\n";
+    fields(mesh::DataLocationType::vertex, vertices.size(), [&](auto i) -> const auto& { return vertices[i]; });
+    xml << "</PointData>\n<CellData>\n";
+    fields(mesh::DataLocationType::cell, cells, [&](auto i) -> const auto& { return *list_bulk_elements[i]; });
+    if (!diagnostics.empty()) {
+        auto field = [&](const char* name, auto member, int n = 1) {
+            out.array(name, cells, [&](auto i) { return diagnostics[i].*member; }, n);
         };
-        scalar("particle_local_average_energy_eV", &device_cell_diagnostics::average_energy_eV);
-        scalar("particle_local_average_speed_m_per_s", &device_cell_diagnostics::average_speed_m_per_s);
-        vector("particle_local_current_density_A_per_m2", &device_cell_diagnostics::current_density_A_per_m2);
-        vector("electric_field_V_per_cm", &device_cell_diagnostics::electric_field_V_per_cm);
+        using D = device_cell_diagnostics;
+        field("electric_field_V_per_m", &D::electric_field_V_per_m, 3);
+        if (averages) {
+            field("particle_local_count", &D::count);
+            field("particle_local_total_weight", &D::weight);
+            field("particle_local_average_energy_eV", &D::average_energy_eV);
+            field("particle_local_average_speed_m_per_s", &D::average_speed_m_per_s);
+            field("particle_local_current_density_A_per_m2", &D::current_density_A_per_m2, 3);
+            field("particle_local_average_mobility_m2_per_V_s", &D::mobility);
+            field("particle_local_average_diffusion_m2_per_s", &D::diffusion);
+            field("particle_local_average_electric_field_norm_V_per_m", &D::mean_field);
+        }
     }
-
-    file << "      </CellData>\n";
-
-    file << "    </Piece>\n";
-    file << "  </UnstructuredGrid>\n";
-    file << "</VTKFile>\n";
-    file.close();
-    if (!file) throw std::runtime_error("Could not finish writing VTU file: " + filename);
+    xml << "</CellData>\n";
+    out.finish();
 }
 
 void write_vtk_time_collection(const std::filesystem::path& filename, std::vector<vtk_time_series_record> records) {

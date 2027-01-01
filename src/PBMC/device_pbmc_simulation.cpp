@@ -8,7 +8,10 @@
  *
  */
 
+#include "device_trajectories.hpp"
+#include "device_particles.hpp"
 #include "device_pbmc_simulation.hpp"
+#include "device_history.hpp"
 
 #include <fmt/chrono.h>
 #include <fmt/core.h>
@@ -42,256 +45,48 @@
 #include "vtkWriter.hpp"
 
 namespace uepm::PBMC {
-
-namespace {
-
-void write_vtk_time_collection(const std::string &pvd_filename, std::vector<vtk_time_series_record> records) {
-    std::ofstream stream(pvd_filename);
-
-    if (!stream.is_open()) {
-        throw std::runtime_error(fmt::format("Could not open VTK collection file '{}'", pvd_filename));
-    }
-
-    std::sort(records.begin(), records.end(), [](const vtk_time_series_record &lhs, const vtk_time_series_record &rhs) {
-        return lhs.m_time_s < rhs.m_time_s;
-    });
-
-    stream << std::setprecision(std::numeric_limits<double>::max_digits10);
-
-    stream << "<?xml version=\"1.0\"?>\n";
-    stream << "<VTKFile type=\"Collection\" version=\"0.1\" byte_order=\"LittleEndian\">\n";
-    stream << "  <Collection>\n";
-
-    for (const auto &record : records) {
-        stream << "    <DataSet timestep=\"" << record.m_time_s << "\" group=\"\" part=\"0\" file=\""
-               << record.m_filename << "\"/>\n";
-    }
-
-    stream << "  </Collection>\n";
-    stream << "</VTKFile>\n";
-}
-
-namespace {
-
-std::string python_string_literal(const std::string &value) {
-    std::string escaped;
-    escaped.reserve(value.size() + 2);
-    escaped.push_back('"');
-
-    for (const char c : value) {
-        switch (c) {
-            case '\\':
-                escaped += "\\\\";
-                break;
-            case '"':
-                escaped += "\\\"";
-                break;
-            case '\n':
-                escaped += "\\n";
-                break;
-            case '\r':
-                escaped += "\\r";
-                break;
-            case '\t':
-                escaped += "\\t";
-                break;
-            default:
-                escaped.push_back(c);
-                break;
+void device_pbmc_simulation::publish_history(double electron_weight, double hole_weight, bool frozen) {
+    const auto& h = m_simulation_history;
+    device_io::HistorySample row;
+    row.step = m_state.m_iteration;
+    row.time_s = h.m_list_times.back();
+    row.electrons = h.m_list_nb_electrons.back();
+    row.holes = h.m_list_nb_holes.back();
+    row.electron_weight = electron_weight;
+    row.hole_weight = hole_weight;
+    if (row.electrons) row.electron_energy_eV = h.m_list_mean_electron_kinetic_energy_eV.back();
+    if (row.holes) row.hole_energy_eV = h.m_list_mean_hole_kinetic_energy_eV.back();
+    row.impact_events = h.m_list_nb_impact_ionization.back();
+    if (row.electrons || row.holes) row.particle_energy_eV = h.m_list_mean_particle_kinetic_energy_eV.back();
+    row.ramo_voltage_V = h.m_list_ramo_electrode_voltage_V.back();
+    row.reference_voltage_V = h.m_list_reference_electrode_voltage_V.back();
+    row.quench_bias_V = h.m_list_quench_bias_voltage_V.back();
+    row.quench_device_A = h.m_list_quench_device_current_A.back();
+    row.quench_resistor_A = h.m_list_quench_resistor_current_A.back();
+    row.quench_drop_V = h.m_list_quench_voltage_drop_V.back();
+    if (!frozen) {
+        row.ramo_electron_A = h.m_list_ramo_current_electron.back();
+        row.ramo_hole_A = h.m_list_ramo_current_hole.back();
+        row.corrected_ramo_A = h.m_list_ramo_current.back();
+        if (m_simulation_options.m_current_probe.m_enabled) {
+            row.probe_electron_A = h.m_list_probe_ramo_current_electron.back();
+            row.probe_hole_A = h.m_list_probe_ramo_current_hole.back();
         }
     }
-
-    escaped.push_back('"');
-    return escaped;
-}
-
-void write_paraview_scene_script(const std::filesystem::path &base_directory) {
-    std::filesystem::create_directories(base_directory);
-
-    const auto script_path = base_directory / "open_scene.py";
-    const auto scene_dir   = std::filesystem::absolute(base_directory).lexically_normal();
-
-    std::ofstream stream(script_path);
-
-    if (!stream.is_open()) {
-        throw std::runtime_error(fmt::format("Could not open ParaView scene script '{}'", script_path.string()));
+    row.max_field_V_per_m = 100.0 * h.m_max_electric_field.back();
+    row.set_contacts(h.m_contact_voltage_names, h.m_list_contact_voltages_V.back(), h.m_contact_flow_names,
+                     h.m_list_cumulative_collected_charge_C.back(), h.m_list_cumulative_injected_charge_C.back());
+    for (std::size_t i = 0; i < h.m_contact_flow_names.size(); ++i) {
+        row.contacts.at(h.m_contact_flow_names[i]).charge->collected_electron_C = m_cumulative_collected_electron_charge_C.at(i);
     }
-
-    stream << "from paraview.simple import *\n";
-    stream << "import os\n\n";
-
-    stream << "scene_dir = " << python_string_literal(scene_dir.generic_string()) << "\n";
-    stream << "mesh_file = os.path.join(scene_dir, \"mesh\", \"mesh.pvd\")\n";
-    stream << "particles_file = os.path.join(scene_dir, \"particles\", \"particles.pvd\")\n\n";
-
-    stream << "mesh = OpenDataFile(mesh_file)\n";
-    stream << "particles = OpenDataFile(particles_file)\n\n";
-
-    stream << "view = GetActiveViewOrCreate(\"RenderView\")\n";
-    stream << "view.InteractionMode = \"2D\"\n";
-    stream << "view.Background = [0.0, 0.0, 0.0]\n";
-    stream << "view.OrientationAxesVisibility = 1\n\n";
-
-    stream << "mesh_display = Show(mesh, view)\n";
-    stream << "mesh_display.Representation = \"Surface\"\n";
-    stream << "ColorBy(mesh_display, (\"POINTS\", \"PoissonSolution\"))\n";
-    stream << "mesh_display.RescaleTransferFunctionToDataRange(True, False)\n\n";
-
-    stream << "poisson_lut = GetColorTransferFunction(\"PoissonSolution\")\n";
-    stream << "poisson_lut.ApplyPreset(\"Jet\", True)\n";
-    stream << "poisson_lut.RescaleTransferFunction(-0.18, 1.0)\n";
-    stream << "poisson_lut.ColorSpace = \"RGB\"\n\n";
-
-    stream << "poisson_bar = GetScalarBar(poisson_lut, view)\n";
-    stream << "poisson_bar.Title = \"PoissonSolution\"\n";
-    stream << "poisson_bar.ComponentTitle = \"\"\n";
-    stream << "poisson_bar.Visibility = 1\n";
-    stream << "poisson_bar.WindowLocation = \"Upper Right Corner\"\n";
-    stream << "poisson_bar.TitleColor = [1.0, 1.0, 1.0]\n";
-    stream << "poisson_bar.LabelColor = [1.0, 1.0, 1.0]\n";
-    stream << "mesh_display.SetScalarBarVisibility(view, True)\n\n";
-
-    stream << "particles_display = Show(particles, view)\n";
-    stream << "particles_display.Representation = \"Point Gaussian\"\n";
-    stream << "particles_display.GaussianRadius = 0.001\n";
-    stream << "particles_display.Opacity = 1.0\n";
-    stream << "particles_display.RenderPointsAsSpheres = 1\n";
-    stream << "ColorBy(particles_display, (\"POINTS\", \"particle_type\"))\n\n";
-
-    stream << "particle_lut = GetColorTransferFunction(\"particle_type\")\n";
-    stream << "particle_lut.InterpretValuesAsCategories = 1\n";
-    stream << "particle_lut.AnnotationsInitialized = 1\n";
-    stream << "particle_lut.Annotations = [\"0\", \"electron\", \"1\", \"hole\"]\n";
-    stream << "particle_lut.IndexedColors = [0.25, 0.0, 1.0, 1.0, 0.0, 0.0]\n\n";
-
-    stream << "particles_display.LookupTable = particle_lut\n";
-    stream << "particles_display.SetScalarBarVisibility(view, True)\n\n";
-
-    stream << "particle_bar = GetScalarBar(particle_lut, view)\n";
-    stream << "particle_bar.Title = \"particle_type\"\n";
-    stream << "particle_bar.ComponentTitle = \"\"\n";
-    stream << "particle_bar.Visibility = 1\n";
-    stream << "particle_bar.WindowLocation = \"Lower Right Corner\"\n";
-    stream << "particle_bar.TitleColor = [1.0, 1.0, 1.0]\n";
-    stream << "particle_bar.LabelColor = [1.0, 1.0, 1.0]\n\n";
-
-    stream << "animation_scene = GetAnimationScene()\n";
-    stream << "animation_scene.UpdateAnimationUsingDataTimeSteps()\n\n";
-
-    stream << "time_keeper = GetTimeKeeper()\n";
-    stream << "AnnotateTimeFilter1 = AnnotateTimeFilter(Input=mesh)\n";
-    stream << "AnnotateTimeFilter1.Format = \"time: {time:.3e} s\"\n";
-    stream << "time_display = Show(AnnotateTimeFilter1, view)\n";
-    stream << "time_display.FontSize = 18\n";
-    stream << "time_display.Color = [1.0, 1.0, 1.0]\n";
-    stream << "time_display.WindowLocation = \"Upper Center\"\n\n";
-
-    stream << "mesh.UpdatePipeline()\n";
-    stream << "particles.UpdatePipeline()\n\n";
-
-    stream << "particles_display.Visibility = 0\n";
-    stream << "ResetCamera(view)\n";
-    stream << "particles_display.Visibility = 1\n\n";
-
-    stream << "view.CameraPosition = [0.0, 0.0, 1.0]\n";
-    stream << "view.CameraFocalPoint = [0.0, 0.0, 0.0]\n";
-    stream << "view.CameraViewUp = [0.0, 1.0, 0.0]\n";
-    stream << "view.CameraParallelScale *= 0.75\n\n";
-
-    stream << "SetActiveSource(mesh)\n";
-    stream << "Render()\n";
+    m_history_writer->record(row);
 }
-}  // namespace
 
-}  // namespace
 
 struct impact_ionization_pair_seed {
     mesh::vector3 position;
     double        weight = 1.0;
 };
-
-std::vector<std::string> split_csv_line(const std::string &line) {
-    std::vector<std::string> fields;
-    std::stringstream        stream(line);
-    std::string              field;
-    while (std::getline(stream, field, ',')) {
-        fields.push_back(field);
-    }
-    if (!line.empty() && line.back() == ',') {
-        fields.emplace_back();
-    }
-    return fields;
-}
-
-std::unordered_map<std::string, std::size_t> csv_header_index(const std::string &header_line) {
-    std::unordered_map<std::string, std::size_t> indices;
-    const auto                                   columns = split_csv_line(header_line);
-    for (std::size_t i = 0; i < columns.size(); ++i) {
-        indices.emplace(columns[i], i);
-    }
-    return indices;
-}
-
-const std::string &required_csv_field(const std::vector<std::string>                     &fields,
-                                      const std::unordered_map<std::string, std::size_t> &indices,
-                                      const std::string                                  &name,
-                                      std::size_t                                         line_number) {
-    const auto it = indices.find(name);
-    if (it == indices.end()) {
-        throw std::invalid_argument(fmt::format("Particle state CSV is missing required column '{}'.", name));
-    }
-    if (it->second >= fields.size()) {
-        throw std::invalid_argument(
-            fmt::format("Particle state CSV line {} is missing value '{}'.", line_number, name));
-    }
-    return fields[it->second];
-}
-
-double required_csv_double(const std::vector<std::string>                     &fields,
-                           const std::unordered_map<std::string, std::size_t> &indices,
-                           const std::string                                  &name,
-                           std::size_t                                         line_number) {
-    return std::stod(required_csv_field(fields, indices, name, line_number));
-}
-
-std::size_t required_csv_size(const std::vector<std::string>                     &fields,
-                              const std::unordered_map<std::string, std::size_t> &indices,
-                              const std::string                                  &name,
-                              std::size_t                                         line_number) {
-    return static_cast<std::size_t>(std::stoull(required_csv_field(fields, indices, name, line_number)));
-}
-
-double optional_csv_double(const std::vector<std::string>                     &fields,
-                           const std::unordered_map<std::string, std::size_t> &indices,
-                           const std::string                                  &name,
-                           double                                              fallback) {
-    const auto it = indices.find(name);
-    if (it == indices.end() || it->second >= fields.size() || fields[it->second].empty()) {
-        return fallback;
-    }
-    return std::stod(fields[it->second]);
-}
-
-std::size_t optional_csv_size(const std::vector<std::string>                     &fields,
-                              const std::unordered_map<std::string, std::size_t> &indices,
-                              const std::string                                  &name,
-                              std::size_t                                         fallback) {
-    const auto it = indices.find(name);
-    if (it == indices.end() || it->second >= fields.size() || fields[it->second].empty()) {
-        return fallback;
-    }
-    return static_cast<std::size_t>(std::stoull(fields[it->second]));
-}
-
-particle_type parse_particle_type_field(const std::string &value) {
-    if (value == "0" || value == "electron") {
-        return particle_type::electron;
-    }
-    if (value == "1" || value == "hole") {
-        return particle_type::hole;
-    }
-    throw std::invalid_argument(fmt::format("Invalid particle type '{}'. Expected 0/electron or 1/hole.", value));
-}
 
 void options_device_PBMC::validate() const {
     if (m_event_driven_scattering) {
@@ -688,6 +483,7 @@ void device_pbmc_simulation::initialize_contact_flow_tracking() {
     m_step_collected_electron_charge_C.assign(contacts.size(), 0.0);
     m_step_collected_hole_charge_C.assign(contacts.size(), 0.0);
     m_cumulative_collected_charge_C.assign(contacts.size(), 0.0);
+    m_cumulative_collected_electron_charge_C.assign(contacts.size(), 0.0);
     m_step_injected_charge_C.assign(contacts.size(), 0.0);
     m_cumulative_injected_charge_C.assign(contacts.size(), 0.0);
     m_simulation_history.set_contact_flow_names(m_contact_flow_names);
@@ -702,6 +498,7 @@ void device_pbmc_simulation::reset_step_contact_flow() {
 
 void device_pbmc_simulation::record_contact_collection(const pbmc_particle &particle, std::size_t contact_index) {
     record_contact_collection(particle.type(), particle.weight(), contact_index);
+    if (m_trajectories) m_trajectories->collect(particle.index(),device_io::Transport::PBMC);
 }
 
 void device_pbmc_simulation::record_contact_collection(particle_type type,
@@ -714,6 +511,7 @@ void device_pbmc_simulation::record_contact_collection(particle_type type,
         weight * (type == particle_type::electron ? -uepm::constants::q_e : uepm::constants::q_e);
     if (type == particle_type::electron) {
         m_step_collected_electron_charge_C[contact_index] += collected_charge_C;
+        m_cumulative_collected_electron_charge_C[contact_index] += collected_charge_C;
     } else {
         m_step_collected_hole_charge_C[contact_index] += collected_charge_C;
     }
@@ -785,7 +583,10 @@ std::vector<double> device_pbmc_simulation::cumulative_net_contact_charges_C() c
 void device_pbmc_simulation::add_particle_at_position(const mesh::vector3 &location,
                                                       particle_type        type_of_particle,
                                                       double               weight) {
+    const auto count = m_list_particles.size();
     add_particle_at_time(location, type_of_particle, weight, m_state.m_time_s);
+    if (m_trajectories && m_list_particles.size()>count)
+        m_trajectories->inject(m_list_particles.back()->index(),device_io::Transport::PBMC);
 }
 
 void device_pbmc_simulation::add_particle_at_time(const mesh::vector3 &location,
@@ -904,88 +705,47 @@ void device_pbmc_simulation::add_particles_at_positions_with_directions(
     }
 }
 
+void device_pbmc_simulation::restore_particle(const device_io::ParticleState& row) {
+    if (m_list_particles.size() >= m_simulation_options.m_max_number_particle)
+        throw std::invalid_argument("PBMC restart exceeds simulation.max_particles");
+    const auto type = row.hole ? particle_type::hole : particle_type::electron;
+    auto& transport = transport_for(type);
+    particle_state state{};
+    state.position = row.position_um.as<mesh::vector3>();
+    if (m_dimension == 2) state.position.to_2d_inplace();
+    state.previous_position = state.position;
+    auto* element = m_device.find_element_at_location(state.position);
+    if (!element || m_device.get_material_name_at_element(element) != "Silicon")
+        throw std::invalid_argument("Particle outside silicon transport region");
+    auto particle = std::make_unique<pbmc_particle>(row.id, type, state, row.weight);
+    particle->set_containing_element(element);
+    particle->set_data_from_device(m_dimension, m_simulation_options.m_enable_impurity_scattering);
+    auto& restored = particle->state();
+    const auto velocity = row.velocity_m_per_s.as<mesh::vector3>();
+    if (row.model == device_io::Transport::PBMC) {
+        if (row.valley >= transport.valleys().size()) throw std::invalid_argument("Invalid PBMC valley");
+        restored.valley_index = row.valley;
+        restored.local_k = row.k_per_m.as<mesh::vector3>();
+        restored.velocity = velocity;
+        restored.kinetic_energy = row.energy_eV;
+        restored.gamma = row.gamma_eV;
+    } else {
+        restored.valley_index = row.last_pbmc_valley.value_or(row.id % transport.valleys().size());
+        if (restored.valley_index >= transport.valleys().size()) throw std::invalid_argument("Invalid PBMC valley");
+        transport.initialize_particle_state(*particle, particle->get_lattice_temperature());
+        if (row.model == device_io::Transport::FBMC) restored.kinetic_energy = row.energy_eV;
+        transport.set_particle_velocity_direction_preserving_energy(*particle,
+            velocity.norm_squared() > 0 ? velocity : mesh::vector3{1,0,0});
+    }
+    if (m_simulation_options.m_keep_particles_history) particle->record_state();
+    m_state.m_counter_particles_created = std::max(m_state.m_counter_particles_created, row.id + 1);
+    m_list_particles.push_back(std::move(particle));
+}
+
 std::size_t device_pbmc_simulation::load_particles_from_state_csv(const std::string &filename) {
-    std::ifstream stream(filename);
-    if (!stream.is_open()) {
-        throw std::runtime_error(fmt::format("Could not open initial particle state CSV '{}'.", filename));
-    }
-
-    std::string header_line;
-    if (!std::getline(stream, header_line)) {
-        throw std::invalid_argument(fmt::format("Initial particle state CSV '{}' is empty.", filename));
-    }
-
-    const auto indices = csv_header_index(header_line);
     m_list_particles.clear();
     m_state.m_counter_particles_created = 0;
-
-    std::string line;
-    std::size_t line_number               = 1;
-    std::size_t loaded_particles          = 0;
-    std::size_t next_generated_index      = 0;
-    std::size_t max_loaded_index_plus_one = 0;
-
-    while (std::getline(stream, line)) {
-        ++line_number;
-        if (line.empty()) {
-            continue;
-        }
-
-        const auto fields = split_csv_line(line);
-
-        particle_state state{};
-        state.time              = 0.0;
-        state.position          = mesh::vector3{required_csv_double(fields, indices, "x_um", line_number),
-                                       required_csv_double(fields, indices, "y_um", line_number),
-                                       required_csv_double(fields, indices, "z_um", line_number)};
-        state.previous_position = state.position;
-        state.local_k           = mesh::vector3{required_csv_double(fields, indices, "local_kx_1_per_m", line_number),
-                                      required_csv_double(fields, indices, "local_ky_1_per_m", line_number),
-                                      required_csv_double(fields, indices, "local_kz_1_per_m", line_number)};
-        state.velocity          = mesh::vector3{required_csv_double(fields, indices, "vx_m_per_s", line_number),
-                                       required_csv_double(fields, indices, "vy_m_per_s", line_number),
-                                       required_csv_double(fields, indices, "vz_m_per_s", line_number)};
-        state.kinetic_energy    = required_csv_double(fields, indices, "energy_eV", line_number);
-        state.gamma             = optional_csv_double(fields, indices, "gamma_eV", state.kinetic_energy);
-        state.valley_index      = required_csv_size(fields, indices, "valley_index", line_number);
-        if (m_dimension == 2) {
-            state.position.set_z(0.0);
-            state.previous_position.set_z(0.0);
-        }
-
-        const auto        type   = parse_particle_type_field(required_csv_field(fields, indices, "type", line_number));
-        const double      weight = required_csv_double(fields, indices, "weight", line_number);
-        const std::size_t particle_index = optional_csv_size(fields, indices, "particle_index", next_generated_index);
-        next_generated_index             = std::max(next_generated_index, particle_index + 1);
-        max_loaded_index_plus_one        = std::max(max_loaded_index_plus_one, particle_index + 1);
-
-        mesh::vector3 lookup_position = state.position;
-        if (m_dimension == 2) {
-            lookup_position.to_2d_inplace();
-        }
-        auto *element = m_device.find_element_at_location(lookup_position);
-        if (element == nullptr) {
-            throw std::invalid_argument(fmt::format(
-                "Initial particle state CSV line {} has position outside the device: ({:.6e}, {:.6e}, {:.6e}) um.",
-                line_number,
-                state.position.x(),
-                state.position.y(),
-                state.position.z()));
-        }
-
-        auto particle = std::make_unique<pbmc_particle>(particle_index, type, state, weight);
-        particle->set_containing_element(element);
-        particle->set_data_from_device(m_dimension, m_simulation_options.m_enable_impurity_scattering);
-        if (m_simulation_options.m_keep_particles_history) {
-            particle->record_state();
-        }
-        m_list_particles.push_back(std::move(particle));
-        ++loaded_particles;
-    }
-
-    m_state.m_counter_particles_created = std::max(max_loaded_index_plus_one, loaded_particles);
-    fmt::print("Loaded {} particles from initial state '{}'.\n", loaded_particles, filename);
-    return loaded_particles;
+    return device_io::read_particles(filename, [this](const auto& row) { restore_particle(row); });
 }
 
 std::size_t device_pbmc_simulation::get_number_electrons() const {
@@ -1167,7 +927,10 @@ void device_pbmc_simulation::transport_particles_one_time_step() {
 
     for (std::size_t particle_index = 0; particle_index < m_scattering_events_scratch.size(); ++particle_index) {
         auto &particle = *m_list_particles[particle_index];
-        if (m_scattering_events_scratch[particle_index] == scattering_event::impact_ionization) {
+        const auto channel = m_scattering_events_scratch[particle_index];
+        if (m_trajectories && channel!=scattering_event::self_scattering)
+            m_trajectories->scatter(particle.index(),device_io::Transport::PBMC,channel==scattering_event::impact_ionization);
+        if (channel == scattering_event::impact_ionization) {
             record_impact_pair(particle.state().position, particle.weight(), m_state.m_time_s + dt);
         }
     }
@@ -1298,6 +1061,8 @@ void device_pbmc_simulation::transport_event_driven(double dt) {
     };
     const auto count = m_list_particles.size();
     std::vector<particle_events> events(count);
+    // Each worker writes only its own particle's events. Flush in particle order.
+    std::vector<std::vector<scattering_event>> collisions(m_trajectories ? count : 0);
     std::atomic<bool> abort_requested{false};
     std::exception_ptr failure;
 
@@ -1332,7 +1097,9 @@ void device_pbmc_simulation::transport_event_driven(double dt) {
                 }
                 if (transport.uniform01() * bound < rate) {
                     const auto channel = transport.select_scattering_channel(particle);
-                    if (transport.apply_scattering_channel(particle, channel) == scattering_event::impact_ionization) {
+                    const auto event = transport.apply_scattering_channel(particle, channel);
+                    if (m_trajectories && event!=scattering_event::self_scattering) collisions[i].push_back(event);
+                    if (event == scattering_event::impact_ionization) {
                         events[i].impact_positions.push_back(state.position);
                     }
                     check_energy();
@@ -1372,6 +1139,10 @@ void device_pbmc_simulation::transport_event_driven(double dt) {
     std::vector<impact_ionization_pair_seed> impact_seeds;
     for (std::size_t i = 0; i < count; ++i) {
         const auto& particle = *m_list_particles[i];
+        if (m_trajectories) {
+            for (auto event : collisions[i])
+                m_trajectories->scatter(particle.index(),device_io::Transport::PBMC,event==scattering_event::impact_ionization);
+        }
         if (events[i].contact) record_contact_collection(particle, *events[i].contact);
         for (const auto& position : events[i].impact_positions) {
             impact_seeds.push_back({position, particle.weight()});
@@ -1443,12 +1214,7 @@ void device_pbmc_simulation::run() {
                                                  cumulative_injected_contact_charges_C(),
                                                  cumulative_net_contact_charges_C());
 
-        if (m_simulation_options.m_export_time_step &&
-            m_state.m_iteration % static_cast<std::size_t>(m_simulation_options.m_frequency_export_trajectory) == 0) {
-            export_current_time_step_as_csv(m_simulation_options.m_prefix_export_filename);
-        }
     }
-    export_current_snapshot();
 }
 
 std::vector<mesh::vector3> device_pbmc_simulation::get_all_particles_position() const {
@@ -1457,18 +1223,6 @@ std::vector<mesh::vector3> device_pbmc_simulation::get_all_particles_position() 
         return p_particle->state().position;
     });
     return all_positions;
-}
-
-void device_pbmc_simulation::export_current_snapshot() const {
-    const std::filesystem::path base_directory(m_simulation_options.m_prefix_export_filename);
-
-    const std::filesystem::path mesh_directory      = base_directory / "mesh";
-    const std::filesystem::path particles_directory = base_directory / "particles";
-
-    export_current_mesh_as_vtk(mesh_directory.string());
-    export_current_particles_as_vtp(particles_directory.string());
-
-    write_paraview_scene_script(base_directory);
 }
 
 std::pair<double, double> device_pbmc_simulation::compute_depletion_region() const {
@@ -1492,516 +1246,20 @@ std::pair<double, double> device_pbmc_simulation::compute_depletion_region() con
     return {x_min, x_max};
 }
 
-std::string device_pbmc_simulation::initialize_simulation_history_file() {
-    std::string simulation_name_for_file =
-        m_simulation_options.m_simulation_name.empty() ? "simulation" : m_simulation_options.m_simulation_name;
-    const std::string history_filename =
-        fmt::format("{}/{}_history.csv", m_simulation_options.m_output_directory, simulation_name_for_file);
-    // Create output directory if it doesn't exist
-    fmt::print("Initializing simulation history file at '{}'\n", history_filename);
-    std::filesystem::create_directories(m_simulation_options.m_output_directory);
-    std::ofstream stream(history_filename);
-    if (!stream.is_open()) {
-        throw std::runtime_error(fmt::format("Could not open simulation history CSV file '{}'", history_filename));
+void device_pbmc_simulation::write_pbmc_particles(device_io::ParticleSink& out) const {
+    for (const auto& p : m_list_particles) {
+        const auto& state = p->state();
+        device_io::ParticleState row{p->index(), p->type() == particle_type::hole, p->weight(), m_state.m_time_s,
+            device_io::Components::from(state.position), device_io::Components::from(state.velocity)};
+        row.from_pbmc(state);
+        out.write(row,p->get_containing_element());
     }
-    stream.close();
-    m_simulation_history.print_header_csv(history_filename);
-    return history_filename;
-}
-
-void device_pbmc_simulation::export_current_time_step_as_csv(const std::string &prefix_filename) const {
-    const std::string iteration_filename = fmt::format("{}.{:012d}.csv", prefix_filename, m_state.m_iteration);
-    export_particle_state_csv(iteration_filename);
 }
 
 void device_pbmc_simulation::export_particle_state_csv(const std::string &filename) const {
-    std::filesystem::path output_path(filename);
-    if (output_path.has_parent_path()) {
-        std::filesystem::create_directories(output_path.parent_path());
-    }
-
-    std::ofstream stream(filename);
-
-    if (!stream.is_open()) {
-        throw std::runtime_error(fmt::format("Could not open particle CSV file '{}'", filename));
-    }
-
-    stream << std::setprecision(std::numeric_limits<double>::max_digits10);
-
-    stream << "particle_index,"
-           << "type,"
-           << "time_s,"
-           << "x_um,"
-           << "y_um,"
-           << "z_um,"
-           << "local_kx_1_per_m,"
-           << "local_ky_1_per_m,"
-           << "local_kz_1_per_m,"
-           << "vx_m_per_s,"
-           << "vy_m_per_s,"
-           << "vz_m_per_s,"
-           << "energy_eV,"
-           << "gamma_eV,"
-           << "lattice_temperature_K,"
-           << "electric_field_x_V_per_cm,"
-           << "electric_field_y_V_per_cm,"
-           << "electric_field_z_V_per_cm,"
-           << "electric_field_norm_V_per_cm,"
-           << "weight,"
-           << "valley_index,"
-           << "signed_charge_C\n";
-
-    for (const auto &p_particle : m_list_particles) {
-        const auto &particle = *p_particle;
-        const auto &state    = particle.state();
-
-        const auto &position       = state.position;
-        const auto &local_k        = state.local_k;
-        const auto &velocity       = state.velocity;
-        const auto &electric_field = state.electric_field;
-
-        stream << particle.index() << ',' << static_cast<int>(particle.type()) << ',' << state.time << ','
-               << position.x() << ',' << position.y() << ',' << position.z() << ',' << local_k.x() << ',' << local_k.y()
-               << ',' << local_k.z() << ',' << velocity.x() << ',' << velocity.y() << ',' << velocity.z() << ','
-               << state.kinetic_energy << ',' << state.gamma << ',' << state.lattice_temperature_K << ','
-               << electric_field.x() << ',' << electric_field.y() << ',' << electric_field.z() << ','
-               << electric_field.norm() << ',' << particle.weight() << ',' << state.valley_index << ','
-               << particle.get_signed_charge() << '\n';
-    }
-}
-void device_pbmc_simulation::export_all_trajectories_as_csv(const std::string &prefix_filename) const {
-    for (auto &&p_particle : m_list_particles) {
-        // std::cout << "\rExporting trajectory of particle " << p_particle->get_index() << std::flush;
-        std::string filename = fmt::format("{}particle_{:06}_trajectory.csv", prefix_filename, p_particle->index());
-        p_particle->export_trajectory_as_csv(filename);
-    }
-    // std::cout << std::endl;
-}
-
-void device_pbmc_simulation::export_current_particles_as_vtp(const std::string &directory) const {
-    const std::filesystem::path output_directory(directory);
-    std::filesystem::create_directories(output_directory);
-
-    const std::string filename = fmt::format("particles_{:012d}.vtp", m_state.m_iteration);
-
-    const std::filesystem::path vtp_path = output_directory / filename;
-    const std::filesystem::path pvd_path = output_directory / "particles.pvd";
-
-    std::ofstream stream(vtp_path);
-
-    if (!stream.is_open()) {
-        throw std::runtime_error(fmt::format("Could not open particle VTP file '{}'", vtp_path.string()));
-    }
-
-    const std::size_t number_particles = m_list_particles.size();
-
-    stream << std::setprecision(std::numeric_limits<double>::max_digits10);
-
-    stream << "<?xml version=\"1.0\"?>\n";
-    stream << "<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\">\n";
-    stream << "  <PolyData>\n";
-    stream << "    <Piece NumberOfPoints=\"" << number_particles << "\" NumberOfVerts=\"" << number_particles
-           << "\" NumberOfLines=\"0\" NumberOfStrips=\"0\" NumberOfPolys=\"0\">\n";
-
-    stream << "      <PointData Scalars=\"energy_eV\" Vectors=\"velocity_m_per_s\">\n";
-
-    stream << "        <DataArray type=\"Int64\" Name=\"particle_index\" format=\"ascii\">\n";
-    stream << "          ";
-    for (const auto &p_particle : m_list_particles) {
-        stream << static_cast<long long>(p_particle->index()) << ' ';
-    }
-    stream << "\n";
-    stream << "        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Int32\" Name=\"particle_type\" format=\"ascii\">\n";
-    stream << "          ";
-    for (const auto &p_particle : m_list_particles) {
-        stream << static_cast<int>(p_particle->type()) << ' ';
-    }
-    stream << "\n";
-    stream << "        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Float64\" Name=\"time_s\" format=\"ascii\">\n";
-    stream << "          ";
-    for (const auto &p_particle : m_list_particles) {
-        stream << p_particle->state().time << ' ';
-    }
-    stream << "\n";
-    stream << "        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Float64\" Name=\"energy_eV\" format=\"ascii\">\n";
-    stream << "          ";
-    for (const auto &p_particle : m_list_particles) {
-        stream << p_particle->state().kinetic_energy << ' ';
-    }
-    stream << "\n";
-    stream << "        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Float64\" Name=\"lattice_temperature_K\" format=\"ascii\">\n";
-    stream << "          ";
-    for (const auto &p_particle : m_list_particles) {
-        stream << p_particle->state().lattice_temperature_K << ' ';
-    }
-    stream << "\n";
-    stream << "        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Float64\" Name=\"weight\" format=\"ascii\">\n";
-    stream << "          ";
-    for (const auto &p_particle : m_list_particles) {
-        stream << p_particle->weight() << ' ';
-    }
-    stream << "\n";
-    stream << "        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Int32\" Name=\"valley_index\" format=\"ascii\">\n";
-    stream << "          ";
-    for (const auto &p_particle : m_list_particles) {
-        stream << static_cast<int>(p_particle->state().valley_index) << ' ';
-    }
-    stream << "\n";
-    stream << "        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Float64\" Name=\"signed_charge_C\" format=\"ascii\">\n";
-    stream << "          ";
-    for (const auto &p_particle : m_list_particles) {
-        stream << p_particle->get_signed_charge() << ' ';
-    }
-    stream << "\n";
-    stream << "        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Float64\" Name=\"electric_field_norm_V_per_cm\" format=\"ascii\">\n";
-    stream << "          ";
-    for (const auto &p_particle : m_list_particles) {
-        stream << p_particle->state().electric_field.norm() << ' ';
-    }
-    stream << "\n";
-    stream << "        </DataArray>\n";
-
-    stream
-        << "        <DataArray type=\"Float64\" Name=\"velocity_m_per_s\" NumberOfComponents=\"3\" format=\"ascii\">\n";
-    stream << "          ";
-    for (const auto &p_particle : m_list_particles) {
-        const auto &velocity = p_particle->state().velocity;
-        stream << velocity.x() << ' ' << velocity.y() << ' ' << velocity.z() << ' ';
-    }
-    stream << "\n";
-    stream << "        </DataArray>\n";
-
-    stream
-        << "        <DataArray type=\"Float64\" Name=\"local_k_1_per_m\" NumberOfComponents=\"3\" format=\"ascii\">\n";
-    stream << "          ";
-    for (const auto &p_particle : m_list_particles) {
-        const auto &local_k = p_particle->state().local_k;
-        stream << local_k.x() << ' ' << local_k.y() << ' ' << local_k.z() << ' ';
-    }
-    stream << "\n";
-    stream << "        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Float64\" Name=\"electric_field_V_per_cm\" NumberOfComponents=\"3\" "
-              "format=\"ascii\">\n";
-    stream << "          ";
-    for (const auto &p_particle : m_list_particles) {
-        const auto &electric_field = p_particle->state().electric_field;
-        stream << electric_field.x() << ' ' << electric_field.y() << ' ' << electric_field.z() << ' ';
-    }
-    stream << "\n";
-    stream << "        </DataArray>\n";
-
-    stream << "      </PointData>\n";
-
-    stream << "      <Points>\n";
-    stream << "        <DataArray type=\"Float64\" Name=\"position_um\" NumberOfComponents=\"3\" format=\"ascii\">\n";
-    stream << "          ";
-    for (const auto &p_particle : m_list_particles) {
-        const auto &position = p_particle->state().position;
-        stream << position.x() << ' ' << position.y() << ' ' << position.z() << ' ';
-    }
-    stream << "\n";
-    stream << "        </DataArray>\n";
-    stream << "      </Points>\n";
-
-    stream << "      <Verts>\n";
-
-    stream << "        <DataArray type=\"Int64\" Name=\"connectivity\" format=\"ascii\">\n";
-    stream << "          ";
-    for (std::size_t i = 0; i < number_particles; ++i) {
-        stream << static_cast<long long>(i) << ' ';
-    }
-    stream << "\n";
-    stream << "        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Int64\" Name=\"offsets\" format=\"ascii\">\n";
-    stream << "          ";
-    for (std::size_t i = 0; i < number_particles; ++i) {
-        stream << static_cast<long long>(i + 1) << ' ';
-    }
-    stream << "\n";
-    stream << "        </DataArray>\n";
-
-    stream << "      </Verts>\n";
-
-    stream << "    </Piece>\n";
-    stream << "  </PolyData>\n";
-    stream << "</VTKFile>\n";
-
-    const auto already_recorded =
-        std::find_if(m_particle_vtp_export_records.begin(),
-                     m_particle_vtp_export_records.end(),
-                     [&](const vtk_time_series_record &record) { return record.m_filename == filename; });
-
-    if (already_recorded == m_particle_vtp_export_records.end()) {
-        m_particle_vtp_export_records.push_back(
-            vtk_time_series_record{.m_time_s = m_state.m_time_s, .m_filename = filename});
-    }
-
-    write_particle_vtp_time_collection(pvd_path.string());
-}
-
-void device_pbmc_simulation::write_particle_vtp_time_collection(const std::string &pvd_filename) const {
-    write_vtk_time_collection(pvd_filename, m_particle_vtp_export_records);
-}
-
-double device_pbmc_simulation::current_density_cell_volume_m3(const mesh::element &element) const {
-    const double measure_um = std::abs(element.get_measure());
-    return measure_um * std::pow(uepm::units::micron_to_meter, m_dimension);
-}
-
-void device_pbmc_simulation::publish_mesh_particle_local_average_energy() const {
-    auto *mesh = m_device.get_p_mesh();
-    if (mesh == nullptr) {
-        return;
-    }
-
-    const auto                                             list_bulk_elements = mesh->get_list_bulk_element();
-    std::unordered_map<const mesh::element *, std::size_t> element_indices;
-    element_indices.reserve(list_bulk_elements.size());
-    for (std::size_t index = 0; index < list_bulk_elements.size(); ++index) {
-        element_indices.emplace(list_bulk_elements[index].get(), index);
-    }
-
-    std::vector<double> particle_weight_sum(list_bulk_elements.size(), 0.0);
-    std::vector<double> weighted_energy_sum_eV(list_bulk_elements.size(), 0.0);
-
-    for (const auto &p_particle : m_list_particles) {
-        const auto index_it = element_indices.find(p_particle->get_containing_element());
-        if (index_it == element_indices.end()) {
-            continue;
-        }
-        const std::size_t index = index_it->second;
-        particle_weight_sum[index] += p_particle->weight();
-        weighted_energy_sum_eV[index] += p_particle->weight() * p_particle->state().kinetic_energy;
-    }
-
-    std::vector<double> average_energy_eV(list_bulk_elements.size(), 0.0);
-    for (std::size_t index = 0; index < list_bulk_elements.size(); ++index) {
-        if (particle_weight_sum[index] > 0.0) {
-            average_energy_eV[index] = weighted_energy_sum_eV[index] / particle_weight_sum[index];
-        }
-    }
-
-    const std::string field_name = "particle_local_average_energy_eV";
-    if (mesh->scalar_function_exists(field_name)) {
-        mesh->remove_scalar_function(field_name);
-    }
-
-    for (const auto &region : mesh->get_list_bulk_region()) {
-        const auto               region_elements = region.get_list_elements();
-        std::vector<double>      region_values;
-        std::vector<std::size_t> region_element_indices;
-        region_values.reserve(region_elements.size());
-        region_element_indices.reserve(region_elements.size());
-
-        for (const auto &element : region_elements) {
-            const auto index_it = element_indices.find(element.get());
-            region_values.push_back(index_it == element_indices.end() ? 0.0 : average_energy_eV[index_it->second]);
-            region_element_indices.push_back(element->get_index());
-        }
-
-        auto dataset = std::make_shared<mesh::dataset<double>>(field_name,
-                                                               mesh->get_total_number_dataset() + 1,
-                                                               region.get_index(),
-                                                               region_values,
-                                                               region_element_indices,
-                                                               mesh::DataType::scalar,
-                                                               mesh::DataLocationType::cell,
-                                                               1);
-        mesh->add_scalar_dataset(dataset);
-        mesh->add_scalar_data_to_elements(*dataset);
-    }
-}
-
-void device_pbmc_simulation::publish_mesh_particle_local_average_speed() const {
-    auto *mesh = m_device.get_p_mesh();
-    if (mesh == nullptr) {
-        return;
-    }
-
-    const auto                                             list_bulk_elements = mesh->get_list_bulk_element();
-    std::unordered_map<const mesh::element *, std::size_t> element_indices;
-    element_indices.reserve(list_bulk_elements.size());
-    for (std::size_t index = 0; index < list_bulk_elements.size(); ++index) {
-        element_indices.emplace(list_bulk_elements[index].get(), index);
-    }
-
-    std::vector<double> particle_count(list_bulk_elements.size(), 0.0);
-    std::vector<double> speed_sum_m_per_s(list_bulk_elements.size(), 0.0);
-    for (const auto &p_particle : m_list_particles) {
-        const auto index_it = element_indices.find(p_particle->get_containing_element());
-        if (index_it == element_indices.end()) {
-            continue;
-        }
-
-        const std::size_t index = index_it->second;
-        particle_count[index] += 1.0;
-        speed_sum_m_per_s[index] += p_particle->state().velocity.norm();
-    }
-
-    std::vector<double> average_speed_m_per_s(list_bulk_elements.size(), 0.0);
-    for (std::size_t index = 0; index < list_bulk_elements.size(); ++index) {
-        if (particle_count[index] > 0.0) {
-            average_speed_m_per_s[index] = speed_sum_m_per_s[index] / particle_count[index];
-        }
-    }
-
-    const std::string field_name = "particle_local_average_speed_m_per_s";
-    if (mesh->scalar_function_exists(field_name)) {
-        mesh->remove_scalar_function(field_name);
-    }
-
-    for (const auto &region : mesh->get_list_bulk_region()) {
-        const auto               region_elements = region.get_list_elements();
-        std::vector<double>      region_values;
-        std::vector<std::size_t> region_element_indices;
-        region_values.reserve(region_elements.size());
-        region_element_indices.reserve(region_elements.size());
-
-        for (const auto &element : region_elements) {
-            const auto index_it = element_indices.find(element.get());
-            region_values.push_back(index_it == element_indices.end() ? 0.0
-                                                                       : average_speed_m_per_s[index_it->second]);
-            region_element_indices.push_back(element->get_index());
-        }
-
-        auto dataset = std::make_shared<mesh::dataset<double>>(field_name,
-                                                               mesh->get_total_number_dataset() + 1,
-                                                               region.get_index(),
-                                                               region_values,
-                                                               region_element_indices,
-                                                               mesh::DataType::scalar,
-                                                               mesh::DataLocationType::cell,
-                                                               1);
-        mesh->add_scalar_dataset(dataset);
-        mesh->add_scalar_data_to_elements(*dataset);
-    }
-}
-
-void device_pbmc_simulation::publish_mesh_particle_local_current_density() const {
-    auto *mesh = m_device.get_p_mesh();
-    if (mesh == nullptr) {
-        return;
-    }
-
-    const auto                                             list_bulk_elements = mesh->get_list_bulk_element();
-    std::unordered_map<const mesh::element *, std::size_t> element_indices;
-    element_indices.reserve(list_bulk_elements.size());
-    for (std::size_t index = 0; index < list_bulk_elements.size(); ++index) {
-        element_indices.emplace(list_bulk_elements[index].get(), index);
-    }
-
-    std::vector<mesh::vector3> current_density_A_per_m2(list_bulk_elements.size(), mesh::vector3{0.0, 0.0, 0.0});
-    for (const auto &p_particle : m_list_particles) {
-        const auto index_it = element_indices.find(p_particle->get_containing_element());
-        if (index_it == element_indices.end()) {
-            continue;
-        }
-
-        const std::size_t index = index_it->second;
-        current_density_A_per_m2[index] +=
-            p_particle->weight() * p_particle->get_signed_charge() * p_particle->state().velocity;
-    }
-
-    for (std::size_t index = 0; index < list_bulk_elements.size(); ++index) {
-        const double cell_volume_m3 = current_density_cell_volume_m3(*list_bulk_elements[index]);
-        if (cell_volume_m3 > 0.0) {
-            current_density_A_per_m2[index] /= cell_volume_m3;
-        }
-    }
-
-    const std::string field_name = "particle_local_current_density_A_per_m2";
-    if (mesh->vector_function_exists(field_name)) {
-        mesh->remove_vector_function(field_name);
-    }
-
-    for (const auto &region : mesh->get_list_bulk_region()) {
-        const auto                 region_elements = region.get_list_elements();
-        std::vector<mesh::vector3> region_values;
-        std::vector<std::size_t>   region_element_indices;
-        region_values.reserve(region_elements.size());
-        region_element_indices.reserve(region_elements.size());
-
-        for (const auto &element : region_elements) {
-            const auto index_it = element_indices.find(element.get());
-            region_values.push_back(index_it == element_indices.end() ? mesh::vector3{0.0, 0.0, 0.0}
-                                                                      : current_density_A_per_m2[index_it->second]);
-            region_element_indices.push_back(element->get_index());
-        }
-
-        auto dataset = std::make_shared<mesh::dataset<mesh::vector3>>(field_name,
-                                                                      mesh->get_total_number_dataset() + 1,
-                                                                      region.get_index(),
-                                                                      region_values,
-                                                                      region_element_indices,
-                                                                      mesh::DataType::vector,
-                                                                      mesh::DataLocationType::cell,
-                                                                      m_dimension);
-        mesh->add_vector_dataset(dataset);
-        mesh->add_vector_data_to_elements(*dataset);
-    }
-}
-
-void device_pbmc_simulation::export_current_mesh_as_vtk(const std::string &directory) const {
-    const std::filesystem::path output_directory(directory);
-    std::filesystem::create_directories(output_directory);
-
-    const std::string filename = fmt::format("mesh_{:012d}.vtu", m_state.m_iteration);
-
-    const std::filesystem::path vtu_path = output_directory / filename;
-    const std::filesystem::path pvd_path = output_directory / "mesh.pvd";
-
-    publish_mesh_particle_local_average_energy();
-    publish_mesh_particle_local_average_speed();
-    publish_mesh_particle_local_current_density();
-    file::export_as_vtu(*(m_device.get_p_mesh()), vtu_path.string());
-
-    const auto already_recorded =
-        std::find_if(m_mesh_vtk_export_records.begin(),
-                     m_mesh_vtk_export_records.end(),
-                     [&](const vtk_time_series_record &record) { return record.m_filename == filename; });
-
-    if (already_recorded == m_mesh_vtk_export_records.end()) {
-        m_mesh_vtk_export_records.push_back(
-            vtk_time_series_record{.m_time_s = m_state.m_time_s, .m_filename = filename});
-    }
-
-    write_mesh_vtk_time_collection(pvd_path.string());
-
-    const bool export_x_cut_enabled = true;
-    if (export_x_cut_enabled) {
-        const auto device_box  = m_device.get_p_mesh()->get_bounding_box();
-        const auto dx          = 1e-3;  // 1 nm
-        const auto y_extent    = device_box.get_y_max() - device_box.get_y_min();
-        const auto z_extent    = device_box.get_z_max() - device_box.get_z_min();
-        const auto n_y_samples = std::max<std::size_t>(1, static_cast<std::size_t>(y_extent / dx) + 1);
-        const auto n_z_samples =
-            m_dimension == 3 ? std::max<std::size_t>(1, static_cast<std::size_t>(z_extent / dx) + 1) : 1;
-        const std::filesystem::path x_cut_path =
-            output_directory / fmt::format("mesh_x_cut_{:012d}.csv", m_state.m_iteration);
-        m_device.get_p_mesh()->export_x_profile(x_cut_path.string(), dx, n_y_samples, n_z_samples);
-    }
-}
-
-void device_pbmc_simulation::write_mesh_vtk_time_collection(const std::string &pvd_filename) const {
-    write_vtk_time_collection(pvd_filename, m_mesh_vtk_export_records);
+    device_io::ParticleWriter out(filename);
+    write_pbmc_particles(out);
+    out.finish();
 }
 
 }  // namespace uepm::PBMC

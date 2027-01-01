@@ -42,8 +42,8 @@ TEST_CASE("ADMC config enables shared frozen zero-field mode") {
     const auto config_file = write_config(R"(
 input:
   device_mesh: device.msh
-simulation:
-  frozen_field_mode: true
+poisson:
+  enabled: false
 contacts:
   voltages_V:
     anode: 0.0
@@ -62,8 +62,8 @@ TEST_CASE("ADMC frozen field mode accepts a closed device without collecting con
     const auto config_file = write_config(R"(
 input:
   device_mesh: device.msh
-simulation:
-  frozen_field_mode: true
+poisson:
+  enabled: false
 contacts:
   voltages_V:
     anode: 0.0

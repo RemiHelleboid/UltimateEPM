@@ -911,23 +911,19 @@ has been performed, its internal `done` state prevents reinjection.
    Zero restores the instantaneous per-transport-step currents.],
 )
 
-Every completed run writes `device_history.csv` and
-`simulation_manifest.txt`. The manifest records the command line, resolved
-simulation parameters, build information, input paths, output paths, and final
-observables. Trajectory and time-step directories are created only when the
-corresponding output mode requires them.
+Device applications record run settings and output paths in `manifest.yaml`.
+With history enabled, `observables/history.csv` contains one row per saved
+step and `observables/contacts.csv` contains one row per named electrode
+and saved step. Join the tables by `step` and `time_s`.
 
-For every collecting contact named `<contact>`, PBMC and ADMC
-`device_history.csv` also
-contains `collected_current_electron_<contact>_A`,
-`collected_current_hole_<contact>_A`, `collected_current_<contact>_A`, and
-`cumulative_collected_charge_<contact>_C`. It additionally exports
-`injected_current_<contact>_A`, `net_contact_current_<contact>_A`,
-`cumulative_injected_charge_<contact>_C`, and
-`cumulative_net_contact_charge_<contact>_C`. A particle collected during a
-transport step contributes its signed weighted charge $w q_c$. By default,
-the current columns report the charge transferred during the trailing 0.1 ps
-divided by the actual duration of that window. Before a complete window is
+Select an electrode with the `contact` column. The signed
+`collected_electron_A` and `collected_hole_A` components sum to
+`collected_A`. Other columns include `injected_A`, `net_A`,
+`cumulative_collected_charge_C`, `cumulative_injected_charge_C` and
+`cumulative_net_charge_C`. A particle collected during a transport step
+contributes its signed weighted charge $w q_c$. Current is the charge
+transferred during the trailing interval divided by its duration
+`window_s`. Before a complete window is
 available, the interval from the start of the simulation is used.
 Electron collection is therefore negative and hole collection positive with
 the convention that positive current is positive charge flowing from the

@@ -4,6 +4,7 @@
  */
 
 #pragma once
+#include "device_result.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +19,8 @@
 #include "bbox.hpp"
 #include "boundary_reflection.hpp"
 #include "device.hpp"
+
+namespace uepm::device_io { class ParticleSink; }
 
 namespace uepm::ADMC {
 
@@ -38,7 +41,6 @@ struct options_device_ADMC {
     bool                            m_export_time_step                    = false;
     int                             m_frequency_export                    = 10;
     bool                            m_export_mesh_particle_local_averages = true;
-    std::string                     m_prefix_export_filename              = "trajectory";
     mesh::boundary_reflection_model m_boundary_reflection_model           = mesh::boundary_reflection_model::reverse;
     current_probe_options           m_current_probe{};
 
@@ -69,11 +71,6 @@ struct state_device_ADMC {
     double      m_last_ramo_current_hole_A           = 0.0;
     double      m_last_probe_ramo_current_electron_A = 0.0;
     double      m_last_probe_ramo_current_hole_A     = 0.0;
-};
-
-struct admc_vtk_time_series_record {
-    double      time_s = 0.0;
-    std::string filename;
 };
 
 struct history_device_ADMC {
@@ -131,13 +128,15 @@ struct history_device_ADMC {
                                const std::vector<double>& contact_net_current_A,
                                const std::vector<double>& contact_cumulative_injected_charge_C,
                                const std::vector<double>& contact_cumulative_net_charge_C);
-    void print_header_csv(const std::string& filename) const;
-    void append_last_iter_to_csv(std::fstream& file) const;
-    void export_to_csv(const std::string& filename) const;
 };
 
 class device_admc_simulation {
  public:
+    void set_outputs(device_io::RunOutputs outputs) {
+        m_history_writer = outputs.history;
+        m_trajectories = outputs.trajectories;
+        m_visualization = outputs.visualization;
+    }
     device_admc_simulation(const device::device&      simulation_device,
                            const options_device_ADMC& options,
                            std::uint64_t              random_seed = 5489u);
@@ -158,6 +157,7 @@ class device_admc_simulation {
     double      get_total_electron_weight() const;
     double      get_total_hole_weight() const;
     double      current_time_s() const noexcept { return m_state.m_time_s; }
+    std::size_t iteration() const noexcept { return m_state.m_iteration; }
 
     std::pair<double, double> compute_ramo_current() const;
     std::pair<double, double> compute_probe_ramo_current() const;
@@ -177,12 +177,8 @@ class device_admc_simulation {
 
     const std::vector<device_admc_particle>& particles() const noexcept { return m_particles; }
     const history_device_ADMC&               history() const noexcept { return m_history; }
-    void export_history_to_csv(const std::string& filename) const { m_history.export_to_csv(filename); }
-    void export_current_time_step_as_csv(const std::string& prefix_filename) const;
-    void export_current_snapshot() const;
-    void set_prefix_export_trajectory_filename(const std::string& new_prefix) {
-        m_options.m_prefix_export_filename = new_prefix;
-    }
+    void write_particles(device_io::ParticleSink& out) const;
+    void export_particle_state_csv(const std::string& filename) const;
 
  protected:
     mesh::vector3 to_mesh_position_um(const vector3& position_m) const;
@@ -204,16 +200,10 @@ class device_admc_simulation {
     bool                      has_pending_scheduled_particle_injection() const;
     void                      inject_scheduled_particle_if_due();
     void                      record_history(double electron_current_A, double hole_current_A);
-    std::string               initialize_simulation_history_file();
     std::pair<double, double> last_ramo_current() const;
     std::pair<double, double> last_probe_ramo_current() const;
     std::pair<double, double> compute_ramo_current(bool restrict_to_probe) const;
     vector3                   get_RamoUnitaryElectricField_at_position(const mesh::vector3& position) const;
-    void                      export_current_particles_as_vtp(const std::string& directory) const;
-    void export_current_mesh_as_vtu(const std::string& directory, bool export_x_cut_enabled = false) const;
-    void publish_mesh_particle_local_averages() const;
-    void write_particle_vtp_time_collection(const std::string& filename) const;
-    void write_mesh_vtu_time_collection(const std::string& filename) const;
     bool has_reached_particle_limit() const { return m_particles.size() >= m_options.m_max_number_particles; }
 
     state_device_ADMC                                m_state;
@@ -222,16 +212,18 @@ class device_admc_simulation {
     admc_transport_kernel                            m_transport;
     int                                              m_dimension = 3;
     std::vector<device_admc_particle>                m_particles;
+    device_io::TrajectoryWriter* m_trajectories = nullptr;
+    device_io::Visualization* m_visualization = nullptr;
+    device_io::HistoryWriter* m_history_writer = nullptr;
     history_device_ADMC                              m_history;
     std::vector<std::string>                         m_contact_flow_names;
     std::vector<double>                              m_step_collected_electron_charge_C;
     std::vector<double>                              m_step_collected_hole_charge_C;
     std::vector<double>                              m_cumulative_collected_charge_C;
+    std::vector<double>                              m_cumulative_collected_electron_charge_C;
     std::vector<double>                              m_step_injected_charge_C;
     std::vector<double>                              m_cumulative_injected_charge_C;
     double                                           m_contact_flow_step_duration_s = 0.0;
-    mutable std::vector<admc_vtk_time_series_record> m_particle_vtp_export_records;
-    mutable std::vector<admc_vtk_time_series_record> m_mesh_vtu_export_records;
     std::mt19937_64                                  m_random_generator;
     std::normal_distribution<double>                 m_standard_normal{0.0, 1.0};
 };

@@ -1,5 +1,9 @@
 #pragma once
 
+#include "device_result.hpp"
+
+namespace YAML { class Node; }
+
 #include <optional>
 
 #include "fbmc_device_runner.hpp"
@@ -22,7 +26,8 @@ struct hbmc_device_config {
     void validate() const;
 };
 
+hbmc_device_config parse_hbmc_device_config(const YAML::Node& config);
 hbmc_device_config load_hbmc_device_config(const std::filesystem::path& filename);
-void run_hbmc_device(const hbmc_device_config& config);
+device_io::RunResult run_hbmc_device(const hbmc_device_config& config, device_io::RunOutputs outputs = {});
 
 }  // namespace uepm::hbmc

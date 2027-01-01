@@ -8,7 +8,7 @@
 
 UltimateEPM is a C++ framework for computing semiconductor band structures with the empirical pseudopotential method (EPM) and simulating carrier transport with Monte Carlo methods. You can trace a band along a crystal symmetry path, use a full Brillouin zone mesh to calculate scattering rates, or follow electrons and holes through a device as their charge changes the electric field.
 
-[Quick start](#quick-start) · [Density of states](#density-of-states) · [Bulk transport](#bulk-transport) · [ADMC](#advection-diffusion-monte-carlo) · [Device simulation](#device-simulation) · [Applications](#applications) · [Materials](#materials)
+[Runnable examples](../examples/README.md) · [Quick start](#quick-start) · [Density of states](#density-of-states) · [Bulk transport](#bulk-transport) · [ADMC](#advection-diffusion-monte-carlo) · [Device simulation](#device-simulation) · [Applications](#applications) · [Materials](#materials)
 
 | Silicon band structure | Hybrid Monte Carlo device simulation |
 | :---: | :---: |
@@ -150,43 +150,51 @@ For full-band Monte Carlo (FBMC), start with a mesh containing band energies and
 If you're fitting deformation potentials, export the scattering kernels once. You can then change the deformation potential parameters and regenerate rates without repeating the search for final states.
 
 - [Follow the kernel, rate and bulk transport workflow](elph_fbmc_runtime.md)
-- [Inspect the rate fitting script](../examples/fbmc/rates_fit_workflow.sh)
+- [Inspect the rate fitting script](../examples/bulk/fbmc/rates_fit_workflow.sh)
 - [Browse reference data for mobility, drift velocity and mean energy](../examples/references/)
 
 ## Device simulation
+
+See the [shared device CLI and YAML guide](device_io.md) to validate inputs, save resolved configurations and run all five methods on one junction.
 
 ### PN junction with PBMC
 
 The device solvers couple particle transport to Poisson's equation. Start with the supplied **reverse-biased silicon PN junction** to run a short parabolic-band Monte Carlo (PBMC) calculation. The YAML file locates the device mesh relative to its own directory.
 
 ```bash
-./apps/device_pbmc.epm -c ../examples/PBMC/PN/pn_reverse.yaml \
+./apps/device_pbmc.epm -c ../examples/device_simulation/pn_junction/pbmc/pn_reverse.yaml \
   --set simulation.final_time_s=1e-15 \
   --set run.output_directory="$PWD/pn_test"
 ```
 
-This 1 fs run checks initialization and output. Inspect `device_history.csv` and `final_particle_state.csv` in `pn_test/`. Remove the time override to run the configured 10 ps simulation.
+This 1 fs run checks initialization and output. Inspect `observables/history.csv` and `state/particles.csv` in `pn_test/`. Remove the time override to run the configured 10 ps simulation.
+
+Start a new 1 fs run with the saved active particles. The clock and random streams start fresh.
+
+```bash
+./apps/device_pbmc.epm -c pn_test/config.yaml --restart pn_test/state/particles.csv -o pn_restarted
+```
 
 ### PN junction with ADMC
 
 Reuse the same junction mesh, bias and contact settings with the ADMC solver. This short run advances the carriers for ten 1 fs steps and updates the electric field self-consistently.
 
 ```bash
-./apps/device_admc.epm -c ../examples/PBMC/PN/pn_reverse.yaml \
+./apps/device_admc.epm -c ../examples/device_simulation/pn_junction/pbmc/pn_reverse.yaml \
   --set simulation.final_time_s=1e-14 --set simulation.time_step_s=1e-15 \
   --set run.output_directory="$PWD/admc_pn"
 ```
 
-Check `admc_pn/simulation_manifest.txt` for the run settings and `device_history.csv` for the time evolution. Both junction examples are short startup checks. For a comparison of the two models, choose a common physical duration and check time-step convergence for each solver.
+Check `admc_pn/simulation_manifest.txt` for the run settings and `observables/history.csv` for the time evolution. Both junction examples are short startup checks. For a comparison of the two models, choose a common physical duration and check time-step convergence for each solver.
 
 ### More device examples
 
 | To explore | Start with |
 | --- | --- |
-| Forward and reverse bias | [PBMC junction configurations and mesh](../examples/PBMC/PN/) |
-| Gate bias and terminal currents | [nMOS configurations](../examples/PBMC/nMOS/) and [current plotting notebook](../examples/PBMC/nMOS/plot_currents.ipynb) |
-| Full-band transport in a junction | [FBMC workflow script](../examples/fbmc/pn_reverse_workflow.sh) |
-| Switching between PBMC and FBMC in different device regions | [Hybrid Monte Carlo walkthrough](../examples/HBMC/README.md) |
+| Forward and reverse bias | [PBMC junction configurations and mesh](../examples/device_simulation/pn_junction/pbmc/) |
+| Gate bias and terminal currents | [nMOS configurations](../examples/device_simulation/nmos/pbmc/) and [current plotting notebook](../examples/device_simulation/nmos/pbmc/plot_currents.ipynb) |
+| Full-band transport in a junction | [FBMC workflow script](../examples/device_simulation/pn_junction/fbmc/run.sh) |
+| Switching between PBMC and FBMC in different device regions | [Hybrid Monte Carlo walkthrough](../examples/device_simulation/pn_junction/hbmc/README.md) |
 
 ## Applications
 
@@ -218,6 +226,8 @@ Each [material directory](../data/materials/) contains a `material.yaml` file an
 See the [material database guide](../data/materials/README.md) for the file layout and the [comparison of local and nonlocal band structures](img/bands_many_mat_vert.png) for examples across eight materials.
 
 ## Performance
+
+Enable `-DENABLE_BENCHMARKS=ON` and run `cmake --build build --target benchmark` from the repository root to time six applications. See the [benchmark guide](../benchmarks/README.md) for profiles, output checks and build comparisons.
 
 Band energies at different k-points can be computed independently. Use `-j` to set the OpenMP thread count in the band and DOS examples. The [band structure](img/BandsOnBZ_Computation_Time.png) and [DOS](img/DOS_Computation_Time.png) scaling plots show historical measurements. Their MPI curves refer to earlier implementations.
 

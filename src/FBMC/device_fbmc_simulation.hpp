@@ -1,4 +1,5 @@
 #pragma once
+namespace uepm::device_io { class TrajectoryWriter; }
 
 #include <cstddef>
 #include <cstdint>
@@ -16,7 +17,12 @@
 #include "fbmc_transport_kernel.hpp"
 #include "fbmc_device_poisson.hpp"
 
+namespace uepm::device_io { struct ParticleState; class ParticleSink; }
+
 namespace uepm::fbmc {
+void restore_full_band_particle(particle& carrier, mesh_bz::ElectronPhonon& mesh,
+                                fbmc_transport_kernel& transport, const device_io::ParticleState& row);
+
 
 struct scheduled_fbmc_injection {
     double        m_time_s = 0.0;
@@ -99,7 +105,7 @@ struct device_fbmc_history_sample {
     std::size_t m_cumulative_impact_ionization_events = 0;
     double      m_ramo_electron_current_A = 0.0;
     double      m_ramo_hole_current_A = 0.0;
-    double      m_probe_ramo_current_A = 0.0;
+    double      m_probe_ramo_electron_A = 0.0, m_probe_ramo_hole_A = 0.0;
     std::vector<double> m_collected_contact_currents_A{};
     std::vector<double> m_cumulative_collected_contact_charge_C{};
     std::vector<double> m_injected_contact_currents_A{};
@@ -115,6 +121,7 @@ struct device_fbmc_statistics {
     std::vector<std::size_t> m_collected_particles_per_contact;
     std::vector<double>      m_collected_weight_per_contact;
     std::vector<double>      m_cumulative_collected_charge_C;
+    std::vector<double>      m_cumulative_collected_electron_charge_C;
     std::vector<std::size_t> m_injected_particles_per_contact;
     std::vector<double>      m_cumulative_injected_charge_C;
 };
@@ -122,6 +129,7 @@ struct device_fbmc_statistics {
 /** Full-band electron/hole device simulation with optional Poisson coupling. */
 class device_fbmc_simulation {
  public:
+    void set_trajectories(device_io::TrajectoryWriter* writer) { m_trajectories = writer; }
     device_fbmc_simulation(const device::device&          simulation_device,
                            uepm::mesh_bz::ElectronPhonon* carrier_bz_mesh,
                            const options_device_FBMC&     options = {});
@@ -142,9 +150,7 @@ class device_fbmc_simulation {
                                    std::optional<std::size_t> contact_index = std::nullopt);
     std::size_t load_particles_from_state_csv(const std::filesystem::path& filename);
     void export_particles_state_csv(const std::filesystem::path& filename) const;
-    void export_history_csv(const std::filesystem::path& filename) const;
-    void export_particles_vtp(const std::filesystem::path& filename) const;
-    void export_mesh_vtu(const std::filesystem::path& filename, double effective_depth_um) const;
+    void write_particles(device_io::ParticleSink& out) const;
 
     void advance_particles_one_time_step();
     void run();
@@ -160,10 +166,12 @@ class device_fbmc_simulation {
     const std::vector<device_fbmc_particle>& particles() const noexcept { return m_particles; }
     const std::vector<device_fbmc_particle>& archived_particles() const noexcept { return m_archived_particles; }
     const device_fbmc_statistics& statistics() const noexcept { return m_statistics; }
+    device_fbmc_history_sample current_sample() const;
     const std::vector<device_fbmc_history_sample>& history() const noexcept { return m_history; }
     double gamma_max(particle_type type) const;
 
  private:
+    device_io::TrajectoryWriter* m_trajectories = nullptr;
     device::device                  m_device;
     uepm::mesh_bz::ElectronPhonon* m_electron_bz_mesh = nullptr;
     uepm::mesh_bz::ElectronPhonon* m_hole_bz_mesh = nullptr;

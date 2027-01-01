@@ -1,3 +1,6 @@
+#include "device_visualization.hpp"
+#include "device_trajectories.hpp"
+#include "device_history.hpp"
 #include "fbmc_device_runner.hpp"
 
 #include <fmt/core.h>
@@ -31,37 +34,6 @@ void require_file(const std::string& filename, const char* description) {
 }
 
 }  // namespace
-
-void write_device_paraview_scene(const std::filesystem::path& directory, const std::string& particle_scalar,
-                                 std::optional<std::pair<double, double>> color_range) {
-    const auto filename = directory / "open_scene.py";
-    std::ofstream script(filename);
-    script << R"PY(from pathlib import Path
-from paraview.simple import ColorBy, GetActiveViewOrCreate, GetAnimationScene, OpenDataFile, Render, ResetCamera, Show
-
-directory = Path(__file__).resolve().parent if "__file__" in globals() else Path()PY"
-           << std::quoted(std::filesystem::absolute(directory).lexically_normal().generic_string()) << R"PY()
-mesh = OpenDataFile(str(directory / "mesh" / "mesh.pvd"))
-particles = OpenDataFile(str(directory / "particles" / "particles.pvd"))
-view = GetActiveViewOrCreate("RenderView")
-mesh_display = Show(mesh, view)
-mesh_display.Representation = "Wireframe"
-particle_display = Show(particles, view)
-particle_display.Representation = "Points"
-particle_display.PointSize = 7
-ColorBy(particle_display, ("POINTS", )PY" << std::quoted(particle_scalar) << "))\n";
-    if (color_range) {
-        script << "from paraview.simple import GetColorTransferFunction\n"
-               << "lookup = GetColorTransferFunction(" << std::quoted(particle_scalar) << ")\n"
-               << "lookup.RescaleTransferFunction(" << color_range->first << ", " << color_range->second << ")\n";
-    }
-    script << R"PY(GetAnimationScene().UpdateAnimationUsingDataTimeSteps()
-ResetCamera(view)
-Render(view)
-)PY";
-    script.close();
-    if (!script) throw std::runtime_error("Could not write ParaView scene: " + filename.string());
-}
 
 void add_collecting_contacts(device::device& simulation_device,
                   mesh::mesh&     device_mesh,
@@ -186,7 +158,9 @@ void initialize_from_doping(device_fbmc_simulation& simulation,
 
 }  // namespace
 
-void run_fbmc_device(const fbmc_device_run_config& input_config) {
+device_io::RunResult run_fbmc_device(const fbmc_device_run_config& input_config, device_io::RunOutputs outputs) {
+    auto* writer = outputs.history;
+    auto* visualization = outputs.visualization;
     auto config = input_config;
     require_file(config.m_device_mesh_file, "Device mesh");
     require_file(config.m_bz_mesh_file, "BZ mesh");
@@ -216,43 +190,7 @@ void run_fbmc_device(const fbmc_device_run_config& input_config) {
     auto holes = load_bz_transport(config, material, repository, particle_type::hole);
 
     std::filesystem::create_directories(config.m_output_directory);
-    std::filesystem::create_directories(std::filesystem::path(config.m_output_directory) / "particles");
-    std::filesystem::create_directories(std::filesystem::path(config.m_output_directory) / "mesh");
     device_fbmc_simulation simulation(simulation_device, electrons.get(), holes.get(), config.m_options);
-    {
-        std::ofstream manifest(std::filesystem::path(config.m_output_directory) / "run_info.txt");
-        manifest << "name = " << config.m_name << '\n'
-                 << "device_mesh = " << config.m_device_mesh_file << '\n'
-                 << "bz_mesh = " << config.m_bz_mesh_file << '\n'
-                 << "electron_rates = " << config.m_electron_rates_file << '\n'
-                 << "hole_rates = " << config.m_hole_rates_file << '\n'
-                 << "material = " << config.m_material_symbol << '\n'
-                 << "temperature_K = " << config.m_options.m_lattice_temperature_K << '\n'
-                 << "time_step_s = " << config.m_options.m_time_step_s << '\n'
-                 << "final_time_s = " << config.m_options.m_final_time_s << '\n'
-                 << "max_energy_eV = " << config.m_options.m_max_energy_eV << '\n'
-                 << "seed = " << config.m_options.m_random_seed << '\n'
-                 << "threads = " << config.m_options.m_nb_threads << '\n'
-                 << "impact_ionization = " << config.m_options.m_enable_impact_ionization << '\n'
-                 << "particle_creation = " << config.m_options.m_enable_particle_creation << '\n'
-                 << "impurity_scattering_rate_s_1 = " << config.m_options.m_impurity_scattering_rate_s_1 << '\n'
-                 << "self_consistent = " << std::boolalpha << !config.m_frozen_field_mode << '\n';
-        if (config.m_options.m_contact_injection_weight || !config.m_options.m_contact_injection_sources.empty()) {
-            const auto distribution = config.m_options.m_contact_injection_distribution;
-            manifest << "contact_injection_distribution = "
-                     << (distribution == contact_injection_distribution::maxwellian
-                             ? "maxwellian" : "velocity_weighted_maxwellian") << '\n';
-        }
-        if (!config.m_frozen_field_mode) {
-            manifest << "poisson_frequency = " << config.m_poisson.frequency << '\n';
-            if (config.m_options.m_contact_injection_weight) {
-                manifest << "contact_injection_weight = " << *config.m_options.m_contact_injection_weight << '\n';
-            }
-            for (const auto& [name, voltage] : config.m_poisson.contact_voltages_V) {
-                manifest << "contact_voltage_V." << name << " = " << voltage << '\n';
-            }
-        }
-    }
     if (!config.m_restart_particles_file.empty()) {
         simulation.load_particles_from_state_csv(config.m_restart_particles_file);
     }
@@ -286,16 +224,12 @@ void run_fbmc_device(const fbmc_device_run_config& input_config) {
                config.m_options.m_time_step_s,
                config.m_options.m_final_time_s);
     const std::filesystem::path output_directory(config.m_output_directory);
-    std::vector<file::vtk_time_series_record> particle_frames;
-    std::vector<file::vtk_time_series_record> mesh_frames;
-    const auto export_snapshot = [&] {
-        const auto particle_name = fmt::format("particles_{:012d}.vtp", simulation.iteration());
-        if (!particle_frames.empty() && particle_frames.back().m_filename == particle_name) return;
-        const auto mesh_name = fmt::format("mesh_{:012d}.vtu", simulation.iteration());
-        simulation.export_particles_vtp(output_directory / "particles" / particle_name);
-        simulation.export_mesh_vtu(output_directory / "mesh" / mesh_name, config.m_effective_depth_um);
-        particle_frames.push_back({simulation.time_s(), particle_name});
-        mesh_frames.push_back({simulation.time_s(), mesh_name});
+    simulation.set_trajectories(outputs.trajectories);
+    const auto export_snapshot = [&](bool final = false) {
+        if (outputs.trajectories) outputs.trajectories->sample(simulation.iteration(), simulation.time_s(), [&](auto& sink) { simulation.write_particles(sink); });
+        if (!visualization || !visualization->due(simulation.iteration(), final)) return;
+        visualization->frame(simulation.iteration(), simulation.time_s(), *device_mesh,
+                             [&](auto& sink) { simulation.write_particles(sink); });
     };
 
     using progress_clock = std::chrono::steady_clock;
@@ -325,13 +259,46 @@ void run_fbmc_device(const fbmc_device_run_config& input_config) {
         std::fflush(stdout);
     };
 
+    const auto contacts = simulation_device.get_list_contacts();
+    const auto record = [&](const device_fbmc_history_sample& h) {
+        device_io::HistorySample row;
+        row.step = simulation.iteration();
+        row.time_s = h.m_time_s;
+        row.electrons = h.m_electrons;
+        row.holes = h.m_holes;
+        row.electron_weight = h.m_electron_weight;
+        row.hole_weight = h.m_hole_weight;
+        row.electron_energy_eV = h.m_mean_electron_energy_eV;
+        row.hole_energy_eV = h.m_mean_hole_energy_eV;
+        row.impact_events = h.m_cumulative_impact_ionization_events;
+        if (config.m_options.m_enable_ramo_current ||
+            (!config.m_frozen_field_mode && !config.m_poisson.ramo_electrode.empty() &&
+             !config.m_options.m_use_constant_ramo_weighting_field)) {
+            row.ramo_electron_A = h.m_ramo_electron_current_A;
+            row.ramo_hole_A = h.m_ramo_hole_current_A;
+            if (config.m_options.m_current_probe.m_enabled) {
+                row.probe_electron_A = h.m_probe_ramo_electron_A;
+                row.probe_hole_A = h.m_probe_ramo_hole_A;
+            }
+        }
+        if (!config.m_frozen_field_mode) {
+            for (const auto& [name, voltage] : config.m_poisson.contact_voltages_V) row.contacts[name].voltage_V = voltage;
+        }
+        for (std::size_t i = 0; i < contacts.size(); ++i) {
+            row.contacts[contacts[i].get_contact_name()].charge = device_io::ContactCharge{
+                h.m_cumulative_collected_contact_charge_C.at(i), h.m_cumulative_injected_contact_charge_C.at(i),
+                simulation.statistics().m_cumulative_collected_electron_charge_C.at(i)};
+        }
+        writer->record(row);
+    };
+    // Frozen-field initialization places particles after the constructor's first sample.
+    if (writer) record(simulation.current_sample());
+    export_snapshot();
     report_progress(transport_start, false);
     while (simulation.can_advance()) {
         simulation.advance_particles_one_time_step();
-        if (config.m_export_time_steps && config.m_export_frequency > 0 &&
-            simulation.iteration() % config.m_export_frequency == 0) {
-            export_snapshot();
-        }
+        if (writer) record(simulation.history().back());
+        export_snapshot();
         const auto now = progress_clock::now();
         if (now - last_report >= progress_interval && simulation.time_s() < final_time_s) {
             report_progress(now, false);
@@ -341,25 +308,8 @@ void run_fbmc_device(const fbmc_device_run_config& input_config) {
     report_progress(progress_clock::now(), true);
     fmt::print("Writing FBMC results to {}\n", output_directory.string());
     std::fflush(stdout);
-    export_snapshot();
-    file::write_vtk_time_collection(output_directory / "particles" / "particles.pvd", std::move(particle_frames));
-    file::write_vtk_time_collection(output_directory / "mesh" / "mesh.pvd", std::move(mesh_frames));
-    write_device_paraview_scene(output_directory, "particle_type");
-    simulation.export_history_csv(output_directory / "history.csv");
-    simulation.export_particles_state_csv(output_directory / "final_particles.csv");
-    simulation.export_particles_vtp(output_directory / "final_particles.vtp");
-    if (config.m_options.m_keep_particle_history) {
-        const auto trajectory_dir = std::filesystem::path(config.m_output_directory) / "trajectories";
-        std::filesystem::create_directories(trajectory_dir);
-        for (const auto& entry : simulation.particles()) {
-            entry.m_carrier.export_history_to_csv(
-                (trajectory_dir / fmt::format("particle_{}.csv", entry.m_carrier.get_index())).string());
-        }
-        for (const auto& entry : simulation.archived_particles()) {
-            entry.m_carrier.export_history_to_csv(
-                (trajectory_dir / fmt::format("particle_{}.csv", entry.m_carrier.get_index())).string());
-        }
-    }
+    export_snapshot(true);
+    simulation.export_particles_state_csv(output_directory / device_io::particle_file);
     if (config.m_options.m_contact_injection_weight) {
         fmt::print("FBMC contact reservoirs injected {} particles\n", simulation.statistics().m_reservoir_injected_particles);
     }
@@ -367,6 +317,10 @@ void run_fbmc_device(const fbmc_device_run_config& input_config) {
                simulation.number_of_electrons(),
                simulation.number_of_holes(),
                simulation.statistics().m_impact_ionization_events);
+    outputs.record_mesh(*device_mesh);
+    outputs.results["impact_ionization_events"] = simulation.statistics().m_impact_ionization_events;
+    outputs.results["reservoir_injected_particles"] = simulation.statistics().m_reservoir_injected_particles;
+    return {simulation.time_s(), simulation.iteration(), simulation.number_of_electrons(), simulation.number_of_holes()};
 }
 
 }  // namespace uepm::fbmc

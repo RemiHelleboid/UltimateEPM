@@ -239,7 +239,7 @@ TEST_CASE("PBMC device scattering modes agree with a fine fixed-step reference")
     CHECK(event[2] == doctest::Approx(fixed[2]).scale(0.0).epsilon(0.25));
 }
 
-TEST_CASE("PBMC history exports named contact-flow current and cumulative charge columns") {
+TEST_CASE("PBMC history retains named contact-flow current and cumulative charge") {
     uepm::PBMC::history_device_PBMC history;
     history.set_contact_flow_names({"drain"});
     history.add_data_to_history(1.0,
@@ -272,15 +272,10 @@ TEST_CASE("PBMC history exports named contact-flow current and cumulative charge
                                 {-1.0e-19},
                                 {-2.0e-19});
 
-    const auto filename = std::filesystem::temp_directory_path() / "ultimate_epm_contact_flow_history.csv";
-    history.export_to_csv(filename.string());
-
-    std::ifstream stream(filename);
-    REQUIRE(stream.is_open());
-    const std::string contents{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
-    CHECK(contents.find("collected_current_electron_drain_A,collected_current_hole_drain_A,") != std::string::npos);
-    CHECK(contents.find("collected_current_drain_A,cumulative_collected_charge_drain_C") != std::string::npos);
-    CHECK(contents.ends_with(",-2,0.5,-1.5,-3e-19,-0.5,-1,-1e-19,-2e-19\n"));
+    CHECK(history.m_list_collected_current_electron_A.back().at(0) == -2.0);
+    CHECK(history.m_list_collected_current_hole_A.back().at(0) == 0.5);
+    CHECK(history.m_list_cumulative_collected_charge_C.back().at(0) == -3.0e-19);
+    CHECK(history.m_list_cumulative_net_contact_charge_C.back().at(0) == -2.0e-19);
 }
 
 TEST_CASE("PBMC history averages every contact-current component over one trailing window") {

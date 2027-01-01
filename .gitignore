@@ -346,3 +346,6 @@ multimedia/
 
 # Vscode
 .vscode/
+
+# Application benchmark measurements
+/benchmarks/results/

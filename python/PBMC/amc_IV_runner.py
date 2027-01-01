@@ -124,17 +124,12 @@ def parse_args() -> argparse.Namespace:
 
     parser.add_argument(
         "--current-column",
-        default="ramo_current",
+        default="ramo_corrected_A",
+        choices=("ramo_corrected_A", "ramo_total_A", "probe_ramo_total_A"),
         help=(
             "History CSV current column used for the IV extraction. Use "
-            "probe_ramo_current to extract the configured current_probe box."
+            "probe_ramo_total_A to extract the configured current_probe box."
         ),
-    )
-
-    parser.add_argument(
-        "--history-filename",
-        default="device_history.csv",
-        help="History CSV filename created in each voltage output directory.",
     )
 
     parser.add_argument(
@@ -154,7 +149,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--resume",
         action="store_true",
-        help="Reuse existing device_history.csv files when available.",
+        help="Reuse existing observables/history.csv files when available.",
     )
 
     parser.add_argument(
@@ -228,12 +223,6 @@ def validate_args(args: argparse.Namespace) -> None:
     if uses_bias_mode and reference_contact_name(args) is None:
         raise ValueError(
             "--reference-contact is required for generic bias sweeps with non-PN contacts."
-        )
-
-    if args.history_filename != "device_history.csv":
-        raise ValueError(
-            "--history-filename must be 'device_history.csv'; "
-            "the simulator does not support a custom history filename."
         )
 
     for override in args.config_overrides:
@@ -425,7 +414,7 @@ def build_command(
 
     swept_voltage_key = contact_voltage_key(args.swept_contact)
     command.extend(["--set", f"{swept_voltage_key}={voltage}"])
-    command.extend(["--set", f"run.output_directory={run_dir}"])
+    command.extend(["--output", str(run_dir.resolve()), "--set", "output.history.enabled=true"])
 
     if args.seed is not None:
         command.extend(["--set", f"run.seed={seed}"])
@@ -444,7 +433,7 @@ def run_one_voltage(
     run_dir = args.outdir / voltage_directory_name(args.swept_contact, voltage)
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    history_file = run_dir / args.history_filename
+    history_file = run_dir / "observables" / "history.csv"
 
     if args.resume and history_file.exists():
         print(
@@ -490,13 +479,8 @@ def require_columns(df: pd.DataFrame, columns: list[str], filename: Path) -> Non
 
 
 def component_current_columns(current_column: str) -> tuple[str, str]:
-    if current_column.endswith("_current"):
-        prefix = current_column[: -len("_current")]
-        return f"{prefix}_current_electron", f"{prefix}_current_hole"
-    if current_column.endswith("_current_A"):
-        prefix = current_column[: -len("_current_A")]
-        return f"{prefix}_current_electron_A", f"{prefix}_current_hole_A"
-    return f"{current_column}_electron", f"{current_column}_hole"
+    prefix = "probe_ramo" if current_column == "probe_ramo_total_A" else "ramo"
+    return f"{prefix}_electron_A", f"{prefix}_hole_A"
 
 
 def optional_mean_final(
@@ -540,9 +524,9 @@ def extract_iv_point(
     electron_current_column, hole_current_column = component_current_columns(args.current_column)
 
     required_columns = [
-        "time",
-        "nb_electrons",
-        "nb_holes",
+        "time_s",
+        "electron_count",
+        "hole_count",
         args.current_column,
         electron_current_column,
         hole_current_column,
@@ -550,11 +534,11 @@ def extract_iv_point(
 
     require_columns(df, required_columns, history_file)
 
-    t_min = float(df["time"].min())
-    t_max = float(df["time"].max())
+    t_min = float(df["time_s"].min())
+    t_max = float(df["time_s"].max())
     t_cut = t_min + transient_fraction * (t_max - t_min)
 
-    steady = df[df["time"] >= t_cut].copy()
+    steady = df[df["time_s"] >= t_cut].copy()
 
     if len(steady) < 2:
         raise RuntimeError(
@@ -566,6 +550,8 @@ def extract_iv_point(
     current_e = steady[electron_current_column].to_numpy(dtype=float)
     current_h = steady[hole_current_column].to_numpy(dtype=float)
 
+    if not np.isfinite(current).all():
+        raise ValueError(f"{args.current_column} is unavailable in {history_file}. Check the Ramo and probe settings.")
     mean_current = float(np.mean(current))
     std_current = float(np.std(current, ddof=1))
     stderr_current = std_current / float(np.sqrt(len(current)))
@@ -608,26 +594,27 @@ def extract_iv_point(
         "mean_current_hole_A": float(np.mean(current_h)),
         "std_current_electron_A": float(np.std(current_e, ddof=1)),
         "std_current_hole_A": float(np.std(current_h, ddof=1)),
-        "mean_nb_electrons": float(steady["nb_electrons"].mean()),
-        "mean_nb_holes": float(steady["nb_holes"].mean()),
-        "final_nb_electrons": float(df["nb_electrons"].iloc[-1]),
-        "final_nb_holes": float(df["nb_holes"].iloc[-1]),
-        "max_nb_electrons": float(df["nb_electrons"].max()),
-        "max_nb_holes": float(df["nb_holes"].max()),
+        "mean_nb_electrons": float(steady["electron_count"].mean()),
+        "mean_nb_holes": float(steady["hole_count"].mean()),
+        "final_nb_electrons": float(df["electron_count"].iloc[-1]),
+        "final_nb_holes": float(df["hole_count"].iloc[-1]),
+        "max_nb_electrons": float(df["electron_count"].max()),
+        "max_nb_holes": float(df["hole_count"].max()),
         "history_file": str(history_file),
     }
 
-    optional_mean_final(result, df, steady, "total_electron_weight")
-    optional_mean_final(result, df, steady, "total_hole_weight")
+    optional_mean_final(result, df, steady, "electron_weight")
+    optional_mean_final(result, df, steady, "hole_weight")
 
-    optional_mean_max(result, df, steady, "nb_impact_ionization")
-    optional_mean_max(result, df, steady, "max_electric_field")
-    optional_mean_final(result, df, steady, "ramo_current")
-    optional_mean_final(result, df, steady, "ramo_current_electron")
-    optional_mean_final(result, df, steady, "ramo_current_hole")
-    optional_mean_final(result, df, steady, "probe_ramo_current")
-    optional_mean_final(result, df, steady, "probe_ramo_current_electron")
-    optional_mean_final(result, df, steady, "probe_ramo_current_hole")
+    optional_mean_max(result, df, steady, "impact_ionization_events_total")
+    optional_mean_max(result, df, steady, "max_electric_field_V_per_m")
+    optional_mean_final(result, df, steady, "ramo_corrected_A")
+    optional_mean_final(result, df, steady, "ramo_total_A")
+    optional_mean_final(result, df, steady, "ramo_electron_A")
+    optional_mean_final(result, df, steady, "ramo_hole_A")
+    optional_mean_final(result, df, steady, "probe_ramo_total_A")
+    optional_mean_final(result, df, steady, "probe_ramo_electron_A")
+    optional_mean_final(result, df, steady, "probe_ramo_hole_A")
     optional_mean_final(result, df, steady, "ramo_electrode_voltage_V")
     optional_mean_final(result, df, steady, "reference_electrode_voltage_V")
     optional_mean_final(result, df, steady, "quench_bias_voltage_V")
@@ -785,8 +772,8 @@ def plot_represented_carriers_if_available(
     show: bool,
 ) -> None:
     columns = [
-        "mean_total_electron_weight",
-        "mean_total_hole_weight",
+        "mean_electron_weight",
+        "mean_hole_weight",
     ]
 
     if any(column not in df.columns for column in columns):
@@ -797,14 +784,14 @@ def plot_represented_carriers_if_available(
 
     ax.plot(
         df[x_column],
-        df["mean_total_electron_weight"],
+        df["mean_electron_weight"],
         marker="o",
         label="electrons",
     )
 
     ax.plot(
         df[x_column],
-        df["mean_total_hole_weight"],
+        df["mean_hole_weight"],
         marker="s",
         label="holes",
     )
@@ -831,7 +818,7 @@ def plot_max_field_if_available(
     outdir: Path,
     show: bool,
 ) -> None:
-    if "mean_max_electric_field" not in df.columns:
+    if "mean_max_electric_field_V_per_m" not in df.columns:
         return
 
     fig, ax = plt.subplots()
@@ -839,12 +826,12 @@ def plot_max_field_if_available(
 
     ax.plot(
         df[x_column],
-        df["mean_max_electric_field"],
+        df["mean_max_electric_field_V_per_m"],
         marker="o",
     )
 
     ax.set_xlabel(plot_voltage_label(args))
-    ax.set_ylabel("Mean max electric field")
+    ax.set_ylabel("Mean max electric field (V/m)")
     ax.set_title("Maximum electric field versus voltage")
     ax.grid(True)
 
@@ -989,10 +976,10 @@ def main() -> int:
     print(f"Wrote {args.outdir / 'iv_curve_abs_log.png'}")
     print(f"Wrote {args.outdir / 'particle_count_vs_voltage.png'}")
 
-    if "mean_total_electron_weight" in df.columns:
+    if "mean_electron_weight" in df.columns:
         print(f"Wrote {args.outdir / 'represented_carriers_vs_voltage.png'}")
 
-    if "mean_max_electric_field" in df.columns:
+    if "mean_max_electric_field_V_per_m" in df.columns:
         print(f"Wrote {args.outdir / 'max_electric_field_vs_voltage.png'}")
 
     return 0

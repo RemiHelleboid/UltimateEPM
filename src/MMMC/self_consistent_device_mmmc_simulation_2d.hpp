@@ -72,9 +72,8 @@ class self_consistent_device_mmmc_simulation_2d : public PBMC::self_consistent_d
     [[nodiscard]] std::size_t total_pbmc_to_admc_transfers() const noexcept;
     [[nodiscard]] std::size_t total_admc_to_pbmc_transfers() const noexcept;
 
-    void export_current_mmmc_snapshot() const;
+    void write_particles(device_io::ParticleSink& out) const;
     void export_mmmc_particle_state_csv(const std::string& filename) const;
-    void export_all_mmmc_trajectories_as_csv(const std::string& directory) const;
     void export_interface_diagnostics_csv(const std::string& filename) const;
 
     void reset_element_charges();
@@ -162,7 +161,6 @@ class self_consistent_device_mmmc_simulation_2d : public PBMC::self_consistent_d
 
     double scale_integrated_2d_doping_to_carriers(double integrated_doping) const;
     double charge_deposition_factor(std::size_t accumulation_steps) const;
-    double current_density_cell_volume_m3(const mesh::element& element) const override;
 
     void add_charges_at_contacts(std::size_t poisson_frequency);
     void add_missing_contact_charge_to_poisson_reservoir(std::size_t accumulation_steps);
@@ -172,7 +170,6 @@ class self_consistent_device_mmmc_simulation_2d : public PBMC::self_consistent_d
     void advance_admc_particles_one_time_step(double dt_s);
     void update_admc_element_and_check_boundary(ADMC::device_admc_particle& particle);
     void remove_collected_admc_particles();
-    void export_current_mmmc_particles_as_vtp(const std::string& directory) const;
 
     [[nodiscard]] ADMC::admc_local_environment local_admc_environment(const ADMC::device_admc_particle& particle) const;
     [[nodiscard]] ADMC::vector3                draw_standard_normal();

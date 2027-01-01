@@ -1,5 +1,9 @@
 #pragma once
 
+#include "device_result.hpp"
+
+namespace YAML { class Node; }
+
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -42,14 +46,12 @@ struct fbmc_device_run_config {
     std::size_t m_export_frequency = 0;
 };
 
+fbmc_device_run_config parse_fbmc_device_config(const YAML::Node& config);
 fbmc_device_run_config load_fbmc_device_config(const std::filesystem::path& filename);
 void write_basic_fbmc_device_config(const std::filesystem::path& filename);
-void run_fbmc_device(const fbmc_device_run_config& config);
+device_io::RunResult run_fbmc_device(const fbmc_device_run_config& config, device_io::RunOutputs outputs = {});
 std::unique_ptr<mesh_bz::ElectronPhonon> load_bz_transport(const fbmc_device_run_config& config,
     const pseudopotential::epm_material& material, const physics::material_repository& repository, particle_type type);
 void add_collecting_contacts(device::device& simulation_device, mesh::mesh& device_mesh,
                              const std::vector<std::string>& names);
-void write_device_paraview_scene(const std::filesystem::path& directory, const std::string& particle_scalar,
-                                 std::optional<std::pair<double, double>> color_range = std::nullopt);
-
 }  // namespace uepm::fbmc

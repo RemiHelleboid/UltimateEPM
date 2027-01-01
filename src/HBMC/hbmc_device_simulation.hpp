@@ -1,4 +1,7 @@
 #pragma once
+namespace uepm::device_io { class TrajectoryWriter; }
+
+#include "device_history.hpp"
 
 #include <random>
 #include <variant>
@@ -53,6 +56,7 @@ struct model_compute_times {
 
 class hbmc_device_simulation {
  public:
+    void set_trajectories(device_io::TrajectoryWriter* writer) { m_trajectories = writer; }
     hbmc_device_simulation(device::device& device, mesh_bz::ElectronPhonon& bz,
                            PBMC::pbmc_material_model pbmc_material, const hbmc_device_config& config,
                            mesh_bz::ElectronPhonon* hole_bz = nullptr);
@@ -67,6 +71,7 @@ class hbmc_device_simulation {
     const std::vector<hbmc_carrier>& carriers() const { return m_carriers; }
     const std::vector<band_transfer>& transfers() const { return m_transfers; }
     double candidate_rate_s_1() const { return m_candidate_rate_s_1; }
+    const auto& contact_charges() const { return m_contact_charges; }
     std::size_t injected_electrons() const { return m_injected_electrons; }
     std::size_t injected_holes() const { return m_injected_holes; }
     std::size_t impact_ionization_events() const { return m_impact_ionization_events; }
@@ -79,6 +84,7 @@ class hbmc_device_simulation {
     }
 
  private:
+    device_io::TrajectoryWriter* m_trajectories = nullptr;
     device::device& m_device;
     mesh_bz::ElectronPhonon& m_bz;
     mesh_bz::ElectronPhonon* m_hole_bz;
@@ -95,7 +101,10 @@ class hbmc_device_simulation {
     std::mt19937_64 m_rng;
     double m_candidate_rate_s_1 = 0.0;
     double m_time_s = 0.0;
+    std::size_t m_next_particle_id = 0;
     std::size_t m_active_count = 0;
+    std::map<std::string, device_io::ContactCharge> m_contact_charges;
+    std::vector<std::string> m_contact_names;
     std::size_t m_injected_electrons = 0;
     std::size_t m_injected_holes = 0;
     std::size_t m_impact_ionization_events = 0;

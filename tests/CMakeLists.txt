@@ -1,6 +1,7 @@
 include(${doctest_SOURCE_DIR}/scripts/cmake/doctest.cmake OPTIONAL)
 
 set(TEST_DIRS
+  "${CMAKE_CURRENT_SOURCE_DIR}/device_io"
   "${CMAKE_CURRENT_SOURCE_DIR}/bz_mesh"
   "${CMAKE_CURRENT_SOURCE_DIR}/epp"
   "${CMAKE_CURRENT_SOURCE_DIR}/fbmc"
@@ -23,6 +24,9 @@ foreach(dir IN LISTS TEST_DIRS)
 
     add_executable(${exe} "${src}")
     target_link_libraries(${exe} PRIVATE doctest::doctest libepp lib_bzmesh libpoisson uepm::mesh libfile ${EXTRA_LIBS})
+    if(dir_name STREQUAL "device_io")
+      target_link_libraries(${exe} PRIVATE uepm::device_io)
+    endif()
     if(dir_name STREQUAL "PBMC")
       target_link_libraries(${exe} PRIVATE uepm::PBMC)
     endif()
@@ -59,3 +63,11 @@ add_test(NAME "epp::epm_properties"
   COMMAND ${CMAKE_COMMAND} "-DAPP=$<TARGET_FILE:epm_properties.epm>"
           -P "${CMAKE_CURRENT_SOURCE_DIR}/epp/epm_properties.cmake")
 set_tests_properties("epp::epm_properties" PROPERTIES LABELS epp)
+
+foreach(method IN ITEMS admc pbmc mmmc fbmc hbmc)
+  add_test(NAME "device_io::${method}"
+    COMMAND ${CMAKE_COMMAND} "-DAPP=$<TARGET_FILE:device_${method}.epm>"
+            "-DMETHOD=${method}" "-DSOURCE=${PROJECT_SOURCE_DIR}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/device_io/device_cli.cmake")
+  set_tests_properties("device_io::${method}" PROPERTIES LABELS device_io)
+endforeach()

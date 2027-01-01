@@ -1,3 +1,4 @@
+#include "device_visualization.hpp"
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
@@ -207,13 +208,12 @@ TEST_CASE("FBMC device YAML template round trips through the frozen-field runner
     std::filesystem::remove(filename);
 }
 
-TEST_CASE("FBMC reads shared PBMC-style keys and retains legacy export frequency") {
+TEST_CASE("FBMC reads shared configuration and rejects legacy keys") {
     const auto filename = std::filesystem::temp_directory_path() / "uepm_fbmc_device_shared_config_test.yaml";
     {
         std::ofstream out(filename);
         out << R"(input: {device_mesh: device.msh}
 fbmc: {bz_mesh: bands.msh}
-run: {export_frequency: 25}
 contacts:
   collecting: {anode: true, cathode: false}
 particles:
@@ -228,13 +228,13 @@ scheduled_injection:
   time_s: 1e-15
   position: {x_um: 0.5}
   type: h
-output: {export_time_steps: false, export_frequency: 1, keep_particle_history: true}
+output: {visualization: {enabled: false, frequency: 1}, trajectories: {enabled: true}}
 )";
     }
     const auto config = uepm::fbmc::load_fbmc_device_config(filename);
     CHECK(config.m_export_frequency == 1);
     CHECK_FALSE(config.m_export_time_steps);
-    CHECK(config.m_options.m_keep_particle_history);
+    CHECK_FALSE(config.m_options.m_keep_particle_history); // DeviceIO streams trajectories independently.
     CHECK(config.m_collecting_contacts == std::vector<std::string>{"anode"});
     CHECK(config.m_initial_electrons == 3);
     CHECK(config.m_initial_position_um.x() == 0.25);
@@ -249,7 +249,7 @@ output: {export_time_steps: false, export_frequency: 1, keep_particle_history: t
         std::ofstream out(filename);
         out << "input: {device_mesh: device.msh, bz_mesh: bands.msh}\nrun: {export_frequency: 25}\n";
     }
-    CHECK(uepm::fbmc::load_fbmc_device_config(filename).m_export_frequency == 25);
+    CHECK_THROWS_AS(uepm::fbmc::load_fbmc_device_config(filename), std::invalid_argument);
     std::filesystem::remove(filename);
 }
 
@@ -265,15 +265,15 @@ TEST_CASE("FBMC exports mesh diagnostics and VTK metadata even with an empty par
     options.m_constant_electric_field_V_per_m = {1500.0, 0.0, 0.0};
     const uepm::fbmc::device_fbmc_simulation simulation(device, &bands, options);
     const auto base = std::filesystem::temp_directory_path() / "uepm_fbmc_snapshot_test";
-    auto vtp = base;
-    auto vtu = base;
-    auto pvd = base;
-    vtp.replace_extension(".vtp");
-    vtu.replace_extension(".vtu");
-    pvd.replace_extension(".pvd");
-
-    simulation.export_particles_vtp(vtp);
-    simulation.export_mesh_vtu(vtu, 2.5);
+    uepm::device_io::VisualizationOptions settings;
+    settings.depth_um = 2.5;
+    settings.constant_field_V_per_m = uepm::device_io::Components{1500, 0, 0};
+    uepm::device_io::Visualization output(base, settings);
+    output.frame(0, 0, *input.get_p_mesh(), [&](auto& sink) { simulation.write_particles(sink); });
+    output.finish();
+    const auto vtp = base / "particles/particles_000000000000.vtp";
+    const auto vtu = base / "mesh/mesh_000000000000.vtu";
+    const auto pvd = base / "test.pvd";
     uepm::file::write_vtk_time_collection(pvd, {{2.0e-15, "second.vtp"}, {1.0e-15, "first.vtp"}});
 
     const auto read_file = [](const auto& path) {
@@ -289,15 +289,13 @@ TEST_CASE("FBMC exports mesh diagnostics and VTK metadata even with an empty par
     CHECK(particles.find("Name=\"band_index\"") != std::string::npos);
     const auto mesh = read_file(vtu);
     CHECK(mesh.find("Name=\"particle_local_current_density_A_per_m2\"") != std::string::npos);
-    CHECK(mesh.find("Name=\"electric_field_V_per_cm\" NumberOfComponents=\"3\" format=\"ascii\">\n15 0 0") !=
+    CHECK(mesh.find("Name=\"electric_field_V_per_m\" NumberOfComponents=\"3\" format=\"ascii\">\n1500 0 0") !=
           std::string::npos);
     const auto series = read_file(pvd);
     CHECK(series.find("file=\"first.vtp\"") < series.find("file=\"second.vtp\""));
     CHECK(series.find("file=\"second.vtp\"") != std::string::npos);
 
-    std::filesystem::remove(vtp);
-    std::filesystem::remove(vtu);
-    std::filesystem::remove(pvd);
+    std::filesystem::remove_all(base);
 }
 
 TEST_CASE("FBMC Poisson reproduces electrode fields and updates them after mobile charge deposition") {
@@ -355,11 +353,13 @@ TEST_CASE("FBMC selects self consistency with the PBMC Poisson and contact YAML 
         std::ofstream out(filename);
         out << R"(input: {device_mesh: device.msh}
 fbmc: {bz_mesh: bands.msh}
-simulation: {frozen_field_mode: false, poisson_frequency: 3}
+poisson:
+  enabled: true
+  frequency: 3
+  mixing: {enabled: true, old_solution_fraction: 0.3}
 contacts:
   voltages_V: {anode: 0.2, cathode: 0}
   ramo_electrode: anode
-poisson_mixing: {enabled: true, old_solution_fraction: 0.3}
 geometry_2d: {effective_depth_um: 2}
 )";
     }

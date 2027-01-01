@@ -9,6 +9,7 @@
  */
 
 #pragma once
+#include "device_result.hpp"
 
 #include <array>
 #include <fstream>
@@ -23,6 +24,8 @@
 #include "pbmc_particle.hpp"
 #include "pbmc_transport_kernel.hpp"
 #include "vector.hpp"
+
+namespace uepm::device_io { class ParticleSink; class ParticleWriter; struct ParticleState; }
 
 namespace uepm::PBMC {
 
@@ -65,7 +68,6 @@ struct options_device_PBMC {
     int         m_frequency_export_trajectory          = 10;
     double      m_contact_current_window_s              = 1.0e-13;
     int         m_nb_threads                           = 1;
-    std::string m_prefix_export_filename               = "trajectory/time_step.csv";
 
     bool                         m_enable_scheduled_particle_injection = false;
     scheduled_particle_injection m_scheduled_particle_injection{};
@@ -128,11 +130,6 @@ struct state_device_pbmc_simulation {
     vector3 m_RamoUnitaryElectricField_Vm_per_cm{0.0, 0.0, 0.0};
 };
 
-struct vtk_time_series_record {
-    double      m_time_s = 0.0;
-    std::string m_filename;
-};
-
 /**
  * @brief Device PBMC simulation class. This class contains the main loop of the simulation and the list of particles.
  *
@@ -154,6 +151,12 @@ class device_pbmc_simulation {
     std::vector<pbmc_transport_kernel> m_thread_hole_transports;
     int                                m_dimension;
     options_device_PBMC                m_simulation_options;
+    device_io::TrajectoryWriter* m_trajectories = nullptr;
+    device_io::Visualization* m_visualization = nullptr;
+    device_io::HistoryWriter* m_history_writer = nullptr;
+    void restore_particle(const device_io::ParticleState& row);
+    void write_pbmc_particles(device_io::ParticleSink& out) const;
+    void publish_history(double electron_weight, double hole_weight, bool frozen);
     history_device_PBMC                m_simulation_history{};
     std::minstd_rand                   m_boundary_reflection_rng;
 
@@ -163,6 +166,7 @@ class device_pbmc_simulation {
     std::vector<double>                          m_step_collected_electron_charge_C;
     std::vector<double>                          m_step_collected_hole_charge_C;
     std::vector<double>                          m_cumulative_collected_charge_C;
+    std::vector<double>                          m_cumulative_collected_electron_charge_C;
     std::vector<double>                          m_step_injected_charge_C;
     std::vector<double>                          m_cumulative_injected_charge_C;
 
@@ -198,29 +202,18 @@ class device_pbmc_simulation {
                                                      particle_type                     type_of_particle,
                                                      double                            weight,
                                                      contact_injection_distribution    distribution);
-    std::string                  initialize_simulation_history_file();
     void                         flatten_particle_positions_for_2d();
-
-    // Export functions
-
-    mutable std::vector<vtk_time_series_record> m_particle_vtp_export_records;
-    mutable std::vector<vtk_time_series_record> m_mesh_vtk_export_records;
-
-    void export_current_particles_as_vtp(const std::string &directory) const;
-    void write_particle_vtp_time_collection(const std::string &pvd_filename) const;
-    void export_current_mesh_as_vtk(const std::string &directory) const;
-    void publish_mesh_particle_local_average_energy() const;
-    void publish_mesh_particle_local_average_speed() const;
-    void publish_mesh_particle_local_current_density() const;
-    void write_mesh_vtk_time_collection(const std::string &pvd_filename) const;
-    void export_current_snapshot() const;
 
     vector3        get_RamoUnitaryElectricField_at_position(const mesh::vector3 &position) const;
     vector3        get_RamoUnitaryElectricField_at_position(const mesh::vector3 &position,
                                                             const mesh::element *containing_element) const;
-    virtual double current_density_cell_volume_m3(const mesh::element &element) const;
 
  public:
+    void set_outputs(device_io::RunOutputs outputs) {
+        m_history_writer = outputs.history;
+        m_trajectories = outputs.trajectories;
+        m_visualization = outputs.visualization;
+    }
     /**
      * @brief Construct an ampty simulation object.
      *
@@ -283,11 +276,7 @@ class device_pbmc_simulation {
 
     void set_max_number_particles(std::size_t new_value) { m_simulation_options.m_max_number_particle = new_value; }
     void set_keep_particles_history(bool new_value) { m_simulation_options.m_keep_particles_history = new_value; }
-    void set_exporting_iterations(bool new_value) { m_simulation_options.m_export_time_step = new_value; }
     void set_exporting_frequency(int new_value) { m_simulation_options.m_frequency_export_trajectory = new_value; }
-    void set_prefix_export_trajectory_filename(const std::string &new_prefix) {
-        m_simulation_options.m_prefix_export_filename = new_prefix;
-    }
     void set_stop_simulation_without_electron(bool new_value) {
         m_simulation_options.m_stop_simu_when_no_electron_remaining = new_value;
     }
@@ -303,6 +292,7 @@ class device_pbmc_simulation {
     double                     get_total_electron_weight() const;
     double                     get_total_hole_weight() const;
     std::optional<double>      get_current_time() const { return m_state.m_time_s; }
+    std::size_t iteration() const noexcept { return m_state.m_iteration; }
     std::vector<mesh::vector3> get_all_particles_position() const;
 
     /**
@@ -313,16 +303,11 @@ class device_pbmc_simulation {
      */
     std::pair<double, double> compute_depletion_region() const;
 
-    void export_history_to_csv(const std::string &filename, std::size_t frequency = 1) {
-        m_simulation_history.export_to_csv(filename, frequency);
-    }
-
     /**
      * @brief Export current state of the simulation in a single csv file with all particle positions and data.
      *
      * @param prefix_filename
      */
-    void export_current_time_step_as_csv(const std::string &prefix_filename) const;
     void export_particle_state_csv(const std::string &filename) const;
 
     /**
@@ -331,7 +316,6 @@ class device_pbmc_simulation {
      *
      * @param prefix_filename
      */
-    void export_all_trajectories_as_csv(const std::string &prefix_filename) const;
 };
 
 }  // namespace uepm::PBMC

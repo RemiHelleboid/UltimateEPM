@@ -34,3 +34,4 @@ target_link_libraries(lib_fbmc PUBLIC OpenMP::OpenMP_CXX)
 
 # All users of this library will need at least C++20
 target_compile_features(lib_fbmc PUBLIC cxx_std_20)
+target_link_libraries(lib_fbmc PUBLIC uepm::device_io)

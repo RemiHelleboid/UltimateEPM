@@ -36,11 +36,14 @@ struct device_cell_diagnostics {
     double average_energy_eV = 0.0;
     double average_speed_m_per_s = 0.0;
     mesh::vector3 current_density_A_per_m2{};
-    mesh::vector3 electric_field_V_per_cm{};
+    mesh::vector3 electric_field_V_per_m{};
+    std::size_t count{};
+    double weight{}, mobility{}, diffusion{}, mean_field{}, admc_weight{};
+
 };
 
 void export_as_vtu(const mesh::mesh& mesh, const std::string& filename,
-                   std::span<const device_cell_diagnostics> diagnostics);
+                   std::span<const device_cell_diagnostics> diagnostics, bool binary = false, bool averages = true);
 
 struct vtk_time_series_record {
     double m_time_s;

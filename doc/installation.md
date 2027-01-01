@@ -145,8 +145,10 @@ Run `cmake .. -DNAME=VALUE` from `build/`, then rebuild. List cached settings wi
 | `CMAKE_BUILD_TYPE` | `RelWithDebInfo` in a Git clone, otherwise `Release` | Build type, e.g. `Debug` or `Release`. |
 | `ENABLE_MPI_BUILD` | `ON` | Builds `epm_dielectric.epm` when MPI for C++ is available. |
 | `ENABLE_MARCH_NATIVE` | `ON` | Optimizes Release and RelWithDebInfo builds for the local CPU. |
+| `ENABLE_IPO` | `OFF` | Enables interprocedural optimization (LTO) for Release builds only. CMake checks C++ compiler and linker support. Linking may take longer and use more memory. |
 | `ENABLE_FAST_MATH` | `OFF` | Enables optimizations that may change floating-point results. |
 | `ENABLE_BUILD_TEST` | `OFF` | Builds tests. Requires `BUILD_TESTING=ON`. |
+| `ENABLE_BENCHMARKS` | `OFF` | Adds [application benchmarks](../benchmarks/README.md). Requires Python 3.9+ and PyYAML. CPM fetches Hyperfine if needed. |
 | `ENABLE_BUILD_DOC` | `OFF` | Generates API documentation with Doxygen. |
 | `ENABLE_CLANG_TIDY` | `OFF` | Runs clang-tidy during compilation if available. |
 | `IGNORE_CONDA_PREFIX` | `ON` | Excludes the active Conda prefix from CMake searches. |

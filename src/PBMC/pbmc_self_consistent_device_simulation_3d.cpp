@@ -9,6 +9,8 @@
  *
  */
 
+#include "device_visualization.hpp"
+#include "device_trajectories.hpp"
 #include "pbmc_self_consistent_device_simulation_3d.hpp"
 
 #include <fmt/core.h>
@@ -567,9 +569,6 @@ void self_consistent_device_pbmc_simulation_3d::run_self_consistent_transport_si
         fmt::print("Poisson frequency: {}\n", poisson_frequency());
     }
 
-    std::string  history_filename = initialize_simulation_history_file();
-    std::fstream stream(history_filename, std::ios::app);
-
     double accumulator_ramo_current_electron       = 0.0;
     double accumulator_ramo_current_hole           = 0.0;
     double ramo_current_electron                   = 0.0;
@@ -583,6 +582,13 @@ void self_consistent_device_pbmc_simulation_3d::run_self_consistent_transport_si
 
     std::size_t poisson_sample_count = 0;
 
+    const auto export_frame = [&](bool final = false) {
+        if (m_trajectories) m_trajectories->sample(m_state.m_iteration, m_state.m_time_s, [&](auto& sink) { write_pbmc_particles(sink); });
+        if (!m_visualization || !m_visualization->due(m_state.m_iteration, final)) return;
+        m_visualization->frame(m_state.m_iteration, m_state.m_time_s, *m_device.get_p_mesh(),
+                               [&](auto& sink) { write_pbmc_particles(sink); });
+    };
+    export_frame();
     while (m_state.m_time_s <= m_simulation_options.m_t_max && !m_list_particles.empty()) {
         if (m_simulation_options.m_stop_simu_when_no_electron_remaining && get_number_electrons() == 0) {
             fmt::print("Stop: no electrons remaining in device.\n");
@@ -694,29 +700,24 @@ void self_consistent_device_pbmc_simulation_3d::run_self_consistent_transport_si
             net_contact_currents_A(),
             cumulative_injected_contact_charges_C(),
             cumulative_net_contact_charges_C());
+        if (m_history_writer) {
+            publish_history(get_total_electron_weight(), get_total_hole_weight(), common_options().m_frozen_field_mode);
+        }
 
-        m_simulation_history.append_last_iter_to_csv(stream);
         if (m_state.m_iteration == 1 ||
             m_state.m_iteration % static_cast<std::size_t>(m_simulation_options.m_frequency_export_trajectory) == 0) {
-            fmt::print("\rExported iteration at time {:<10.3e}ps - {:>9d} / {} ({:.1f}%) -- number of particles: {}",
+            fmt::print("\rIteration at time {:<10.3e}ps - {:>9d} / {} ({:.1f}%) -- number of particles: {}",
                        m_state.m_time_s * 1e12,
                        m_state.m_iteration,
                        total_iterations,
                        static_cast<double>(m_state.m_iteration) / static_cast<double>(total_iterations) * 100.0,
                        m_list_particles.size());
             std::fflush(stdout);
-            stream.flush();
-            if (m_simulation_options.m_export_time_step) {
-                export_current_state();
-            }
         }
+        export_frame();
     }
-
-    stream.close();
-    export_current_state();
+    export_frame(true);
     fmt::print("END 3D SELF-CONSISTENT PBMC SIMULATION\n");
 }
-
-void self_consistent_device_pbmc_simulation_3d::export_current_state() { export_current_snapshot(); }
 
 }  // namespace uepm::PBMC

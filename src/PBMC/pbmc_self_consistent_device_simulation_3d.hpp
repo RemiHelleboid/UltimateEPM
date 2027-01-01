@@ -78,7 +78,6 @@ class self_consistent_device_pbmc_simulation_3d : public self_consistent_device_
     void reset_element_charges();
     void recompute_vertex_space_charge_from_element_charges(std::size_t accumulation_steps);
 
-    void export_current_state();
 };
 
 }  // namespace uepm::PBMC

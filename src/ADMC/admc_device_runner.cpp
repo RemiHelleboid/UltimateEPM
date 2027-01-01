@@ -3,6 +3,7 @@
  * @brief Runner support for self-consistent ADMC device simulations.
  */
 
+#include "device_particles.hpp"
 #include "admc_device_runner.hpp"
 
 #include <fmt/core.h>
@@ -22,35 +23,6 @@
 
 namespace uepm::ADMC {
 namespace {
-
-std::string quote_command_argument(std::string_view argument) {
-    if (argument.find_first_of(" \t\"'\\") == std::string_view::npos) {
-        return std::string(argument);
-    }
-    std::string quoted = "\"";
-    for (const char character : argument) {
-        if (character == '"' || character == '\\') {
-            quoted.push_back('\\');
-        }
-        quoted.push_back(character);
-    }
-    quoted.push_back('"');
-    return quoted;
-}
-
-std::string current_utc_timestamp() {
-    const auto now    = std::chrono::system_clock::now();
-    const auto time_t = std::chrono::system_clock::to_time_t(now);
-    std::tm    utc_time{};
-#if defined(_WIN32)
-    gmtime_s(&utc_time, &time_t);
-#else
-    gmtime_r(&time_t, &utc_time);
-#endif
-    std::ostringstream stream;
-    stream << std::put_time(&utc_time, "%Y-%m-%dT%H:%M:%SZ");
-    return stream.str();
-}
 
 std::string make_default_output_directory(const std::string& mesh_file) {
     return fmt::format("self_consistent_admc_{}", std::filesystem::path(mesh_file).stem().string());
@@ -150,150 +122,9 @@ void add_collecting_contacts(uepm::device::device&           simulation_device,
     }
 }
 
-void write_manifest(const std::filesystem::path&                     filename,
-                    const self_consistent_device_admc_run_config&    config,
-                    const std::string&                               output_dir,
-                    const uepm::physics::material_repository&        material_repository,
-                    int                                              mesh_dimension,
-                    std::size_t                                      mesh_vertices,
-                    std::size_t                                      mesh_regions,
-                    double                                           elapsed_seconds,
-                    const self_consistent_device_admc_simulation_2d& simulation) {
-    std::ofstream stream(filename);
-    if (!stream.is_open()) {
-        throw std::runtime_error("Could not open ADMC manifest for writing: " + filename.string());
-    }
-    stream << "# UltimateEPM ADMC simulation manifest\n";
-    stream << "\n[run]\n";
-    stream << "simulation_type = self_consistent_device_ADMC\n";
-    stream << "simulation_name = " << config.simulation_name << "\n";
-    stream << "finished_at_utc = " << current_utc_timestamp() << "\n";
-    stream << "command_line = " << config.command_line << "\n";
-    stream << "working_directory = " << std::filesystem::current_path().string() << "\n";
-    stream << "elapsed_seconds = " << elapsed_seconds << "\n";
-    stream << "\n[input]\n";
-    stream << "device_mesh = " << std::filesystem::absolute(config.mesh_file).string() << "\n";
-    stream << "material_root = " << material_repository.root().string() << "\n";
-    stream << "material_file = " << material_repository.material_file(config.material_symbol).string() << "\n";
-    stream << "material = " << config.material_symbol << "\n";
-    stream << "output_directory = " << std::filesystem::absolute(output_dir).string() << "\n";
-    stream << "mesh_dimension = " << mesh_dimension << "\n";
-    stream << "mesh_vertices = " << mesh_vertices << "\n";
-    stream << "mesh_regions = " << mesh_regions << "\n";
-    stream << "\n[simulation]\n";
-    stream << "random_seed = " << config.random_seed << "\n";
-    stream << "final_time_s = " << config.device_options.m_final_time_s << "\n";
-    stream << "time_step_s = " << config.device_options.m_time_step_s << "\n";
-    stream << "lattice_temperature_K = " << config.device_options.m_lattice_temperature_K << "\n";
-    stream << "initial_electrons = " << config.number_electrons_start << "\n";
-    stream << "initial_holes = " << config.number_holes_start << "\n";
-    stream << "initial_x_um = " << config.starting_position_um.x() << "\n";
-    stream << "initial_y_um = " << config.starting_position_um.y() << "\n";
-    stream << "initial_z_um = " << config.starting_position_um.z() << "\n";
-    stream << "max_particles = " << config.device_options.m_max_number_particles << "\n";
-    stream << "stop_when_no_electrons = " << (config.device_options.m_stop_when_no_electrons ? "true" : "false")
-           << "\n";
-    stream << "export_time_steps = " << (config.device_options.m_export_time_step ? "true" : "false") << "\n";
-    stream << "export_frequency = " << config.device_options.m_frequency_export << "\n";
-    stream << "mesh_particle_local_averages = "
-           << (config.device_options.m_export_mesh_particle_local_averages ? "true" : "false") << "\n";
-    stream << "boundary_reflection = "
-           << mesh::boundary_reflection_model_name(config.device_options.m_boundary_reflection_model) << "\n";
-    stream << "current_probe_enabled = " << (config.device_options.m_current_probe.m_enabled ? "true" : "false")
-           << "\n";
-    stream << "current_probe_x_min_um = " << config.device_options.m_current_probe.m_box_um.get_x_min() << "\n";
-    stream << "current_probe_x_max_um = " << config.device_options.m_current_probe.m_box_um.get_x_max() << "\n";
-    stream << "current_probe_y_min_um = " << config.device_options.m_current_probe.m_box_um.get_y_min() << "\n";
-    stream << "current_probe_y_max_um = " << config.device_options.m_current_probe.m_box_um.get_y_max() << "\n";
-    stream << "current_probe_z_min_um = " << config.device_options.m_current_probe.m_box_um.get_z_min() << "\n";
-    stream << "current_probe_z_max_um = " << config.device_options.m_current_probe.m_box_um.get_z_max() << "\n";
-    stream << "effective_depth_um = " << config.self_consistent_options_2d.m_effective_depth_um << "\n";
-    stream << "poisson_frequency = " << config.self_consistent_options_2d.m_common.m_poisson_frequency << "\n";
-    stream << "\n[self_consistent]\n";
-    stream << "frozen_field_mode = "
-           << (config.self_consistent_options_2d.m_common.m_frozen_field_mode ? "true" : "false") << "\n";
-    stream << "electric_field_source = "
-           << (config.self_consistent_options_2d.m_common.m_frozen_field_mode ? "zero" : "self_consistent_poisson")
-           << "\n";
-    stream << "ramo_electrode = " << config.self_consistent_options_2d.m_common.m_ramo_electrode << "\n";
-    stream << "built_in_potential_enabled = "
-           << (config.self_consistent_options_2d.m_common.m_enable_built_in_potential ? "true" : "false") << "\n";
-    stream << "intrinsic_concentration_model = silicon_varshni_normalized_1e10_cm-3_at_300K\n";
-    stream << "intrinsic_concentration_cm_3 = "
-           << silicon_intrinsic_concentration_admc_cm_3(config.device_options.m_lattice_temperature_K) << "\n";
-    stream << "built_in_contact_voltage_scale = "
-           << config.self_consistent_options_2d.m_common.m_built_in_contact_voltage_scale << "\n";
-    stream << "poisson_mixing_enabled = "
-           << (config.self_consistent_options_2d.m_common.m_enable_poisson_mixing ? "true" : "false") << "\n";
-    stream << "poisson_mixing_old_solution_fraction = "
-           << config.self_consistent_options_2d.m_common.m_poisson_mixing_old_solution_fraction << "\n";
-    stream << "initialize_particles_from_doping = "
-           << (config.self_consistent_options_2d.m_common.m_initialize_particles_from_doping ? "true" : "false")
-           << "\n";
-    stream << "initial_particle_weight = " << config.self_consistent_options_2d.m_common.m_initial_particle_weight
-           << "\n";
-    stream << "initial_particle_state_file = "
-           << config.self_consistent_options_2d.m_common.m_initial_particle_state_file << "\n";
-    stream << "contact_injection_particle_weight = "
-           << config.self_consistent_options_2d.m_common.m_contact_injection_particle_weight << "\n";
-    stream << "\n[contact_voltages_V]\n";
-    for (const auto& [contact_name, voltage_V] : config.self_consistent_options_2d.m_common.m_contact_voltages_V) {
-        stream << contact_name << " = " << voltage_V << "\n";
-    }
-    stream << "\n[contact_voltage_schedule]\n";
-    stream << "event_count = " << config.self_consistent_options_2d.m_common.m_contact_voltage_schedule.size() << "\n";
-    for (std::size_t event_index = 0;
-         event_index < config.self_consistent_options_2d.m_common.m_contact_voltage_schedule.size();
-         ++event_index) {
-        const auto& event = config.self_consistent_options_2d.m_common.m_contact_voltage_schedule[event_index];
-        stream << "\n[contact_voltage_schedule_" << event_index << "]\n";
-        stream << "time_s = " << event.m_time_s << "\n";
-        for (const auto& [contact_name, voltage_V] : event.m_contact_voltages_V) {
-            stream << contact_name << " = " << voltage_V << "\n";
-        }
-    }
-    stream << "\n[collecting_contacts]\n";
-    for (const auto& contact_name : config.collecting_contacts) {
-        stream << contact_name << " = true\n";
-    }
-    stream << "\n[scheduled_injection]\n";
-    stream << "enabled = " << (config.device_options.m_enable_scheduled_particle_injection ? "true" : "false") << "\n";
-    stream << "time_s = " << config.device_options.m_scheduled_injection_time_s << "\n";
-    stream << "x_um = " << config.device_options.m_scheduled_injection_position_um.x() << "\n";
-    stream << "y_um = " << config.device_options.m_scheduled_injection_position_um.y() << "\n";
-    stream << "z_um = " << config.device_options.m_scheduled_injection_position_um.z() << "\n";
-    stream << "particle_type = "
-           << (config.device_options.m_scheduled_injection_type == carrier_type::electron ? "electron" : "hole")
-           << "\n";
-    stream << "weight = " << config.device_options.m_scheduled_injection_weight << "\n";
-    stream << "\n[results]\n";
-    stream << "final_time_s = " << simulation.current_time_s() << "\n";
-    stream << "remaining_electrons = " << simulation.get_number_electrons() << "\n";
-    stream << "remaining_holes = " << simulation.get_number_holes() << "\n";
-    stream << "total_electron_weight = " << simulation.get_total_electron_weight() << "\n";
-    stream << "total_hole_weight = " << simulation.get_total_hole_weight() << "\n";
-    stream << "\n[outputs]\n";
-    stream << "device_history_csv = " << (std::filesystem::path(output_dir) / "device_history.csv").string() << "\n";
-    stream << "trajectory_directory = " << (std::filesystem::path(output_dir) / "trajectory").string() << "\n";
-    stream << "particle_trajectories_exported = false\n";
-    stream << "time_steps_exported = " << (config.device_options.m_export_time_step ? "true" : "false") << "\n";
-    stream << "simulation_manifest = " << filename.string() << "\n";
-}
-
 }  // namespace
 
-std::string admc_command_line_from_arguments(int argc, const char* const* argv) {
-    std::string command_line;
-    for (int index = 0; index < argc; ++index) {
-        if (!command_line.empty()) {
-            command_line.push_back(' ');
-        }
-        command_line += quote_command_argument(argv[index]);
-    }
-    return command_line;
-}
-
-void run_self_consistent_device_admc_simulation(const self_consistent_device_admc_run_config& config) {
+device_io::RunResult run_self_consistent_device_admc_simulation(const self_consistent_device_admc_run_config& config, device_io::RunOutputs outputs) {
     validate_material_symbol(config.material_symbol);
     config.device_options.validate();
     config.self_consistent_options_2d.validate();
@@ -405,29 +236,21 @@ void run_self_consistent_device_admc_simulation(const self_consistent_device_adm
                                                          config.number_electrons_start,
                                                          config.number_holes_start,
                                                          config.random_seed);
-    simulation.set_prefix_export_trajectory_filename((std::filesystem::path(output_dir) / "trajectory").string());
+    simulation.set_outputs(outputs);
     simulation.run_self_consistent_transport_simulation();
+    simulation.export_particle_state_csv((std::filesystem::path(output_dir) / device_io::particle_file).string());
     const auto                          stop    = std::chrono::high_resolution_clock::now();
     const std::chrono::duration<double> elapsed = stop - start;
 
-    const auto history_file = std::filesystem::path(output_dir) / "device_history.csv";
-    simulation.export_history_to_csv(history_file.string());
-    fmt::print("Wrote {}\n", history_file.string());
     fmt::print("Remaining electrons: {}\n", simulation.get_number_electrons());
     fmt::print("Remaining holes: {}\n", simulation.get_number_holes());
     fmt::print("Simulation completed in {:.3f} s\n", elapsed.count());
 
-    const auto manifest_file = std::filesystem::path(output_dir) / "simulation_manifest.txt";
-    write_manifest(manifest_file,
-                   config,
-                   output_dir,
-                   material_repository,
-                   mesh->get_dimension(),
-                   static_cast<std::size_t>(mesh->get_nb_vertices()),
-                   static_cast<std::size_t>(mesh->get_nb_regions()),
-                   elapsed.count(),
-                   simulation);
-    fmt::print("Wrote {}\n", manifest_file.string());
+    outputs.record_mesh(*mesh);
+    outputs.results["material_file"] = material_repository.material_file(config.material_symbol).string();
+    outputs.results["total_electron_weight"] = simulation.get_total_electron_weight();
+    outputs.results["total_hole_weight"] = simulation.get_total_hole_weight();
+    return {simulation.current_time_s(), simulation.iteration(), simulation.get_number_electrons(), simulation.get_number_holes()};
 }
 
 }  // namespace uepm::ADMC

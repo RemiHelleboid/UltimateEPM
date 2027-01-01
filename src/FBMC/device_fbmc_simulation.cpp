@@ -1,3 +1,5 @@
+#include "device_trajectories.hpp"
+#include "device_particles.hpp"
 #include "device_fbmc_simulation.hpp"
 
 #include <omp.h>
@@ -40,26 +42,6 @@ std::uint32_t particle_seed(std::uint64_t base_seed, std::size_t index) {
     value = (value ^ (value >> 27U)) * 0x94d049bb133111ebULL;
     value ^= value >> 31U;
     return static_cast<std::uint32_t>(value ^ (value >> 32U));
-}
-
-std::vector<std::string> split_csv(const std::string& line) {
-    std::vector<std::string> fields;
-    std::stringstream stream(line);
-    std::string field;
-    while (std::getline(stream, field, ',')) {
-        fields.push_back(field);
-    }
-    return fields;
-}
-
-particle_type parse_type(const std::string& value) {
-    if (value == "electron" || value == "e" || value == "-1") {
-        return particle_type::electron;
-    }
-    if (value == "hole" || value == "h" || value == "1") {
-        return particle_type::hole;
-    }
-    throw std::invalid_argument("Invalid FBMC particle type in state CSV: " + value);
 }
 
 const char* type_name(particle_type type) {
@@ -169,6 +151,7 @@ device_fbmc_simulation::device_fbmc_simulation(const device::device&          si
     m_statistics.m_collected_particles_per_contact.assign(count, 0);
     m_statistics.m_collected_weight_per_contact.assign(count, 0.0);
     m_statistics.m_cumulative_collected_charge_C.assign(count, 0.0);
+    m_statistics.m_cumulative_collected_electron_charge_C.assign(count, 0.0);
     m_statistics.m_injected_particles_per_contact.assign(count, 0);
     m_statistics.m_cumulative_injected_charge_C.assign(count, 0.0);
     for (auto& source : m_options.m_contact_injection_sources) {
@@ -300,6 +283,7 @@ void device_fbmc_simulation::add_contact_flux_particle(const mesh::vector3& posi
         throw std::out_of_range("FBMC injection contact index is out of range");
     }
     add_particle(position_um, type, weight, &inward_direction);
+    if (m_trajectories) m_trajectories->inject(m_particles.back().m_carrier.get_index(),device_io::Transport::FBMC);
     if (contact_index) {
         ++m_statistics.m_injected_particles_per_contact[*contact_index];
         m_statistics.m_cumulative_injected_charge_C[*contact_index] += weight * signed_charge_C(type);
@@ -392,6 +376,7 @@ void device_fbmc_simulation::process_scheduled_injections() {
     for (auto& injection : m_options.m_scheduled_injections) {
         if (!injection.m_done && injection.m_time_s <= m_time_s + 1.0e-18) {
             add_particle_at_position(injection.m_position_um, injection.m_particle_type, injection.m_weight);
+            if (m_trajectories) m_trajectories->inject(m_particles.back().m_carrier.get_index(),device_io::Transport::FBMC);
             injection.m_done = true;
         }
     }
@@ -477,12 +462,21 @@ void device_fbmc_simulation::advance_particles_one_time_step() {
         m_statistics.m_impact_ionization_events += result.m_impact_ionization_events;
         m_statistics.m_impurity_scattering_events += result.m_impurity_scattering_events;
         auto& entry = m_particles[index];
+        if (m_trajectories) {
+            const auto id = entry.m_carrier.get_index();
+            for (std::size_t i=0; i<result.m_real_scattering_events; ++i)
+                m_trajectories->scatter(id,device_io::Transport::FBMC,i<result.m_impact_ionization_events);
+            if (entry.m_collected_contact_index) m_trajectories->collect(id,device_io::Transport::FBMC);
+        }
         if (entry.m_collected_contact_index) {
             const auto contact = *entry.m_collected_contact_index;
             ++m_statistics.m_collected_particles_per_contact.at(contact);
             m_statistics.m_collected_weight_per_contact.at(contact) += entry.m_weight;
             const double charge = entry.m_weight * signed_charge_C(entry.m_carrier.get_type());
             m_statistics.m_cumulative_collected_charge_C.at(contact) += charge;
+            if (entry.m_carrier.get_type() == particle_type::electron) {
+                m_statistics.m_cumulative_collected_electron_charge_C.at(contact) += charge;
+            }
             if (m_options.m_keep_particle_history) m_archived_particles.push_back(entry);
         }
         if (m_options.m_enable_particle_creation) {
@@ -552,7 +546,7 @@ std::pair<double, double> device_fbmc_simulation::compute_probe_ramo_current() c
     return {electron, hole};
 }
 
-void device_fbmc_simulation::record_history_sample() {
+device_fbmc_history_sample device_fbmc_simulation::current_sample() const {
     device_fbmc_history_sample sample;
     sample.m_time_s = m_time_s;
     double electron_energy = 0.0;
@@ -578,9 +572,15 @@ void device_fbmc_simulation::record_history_sample() {
     std::tie(sample.m_ramo_electron_current_A, sample.m_ramo_hole_current_A) = compute_ramo_current();
     // std::tie(sample.m_ramo_electron_current_A, sample.m_ramo_hole_current_A) = {0.0, 0.0};
     const auto probe = compute_probe_ramo_current();
-    sample.m_probe_ramo_current_A = probe.first + probe.second;
+    sample.m_probe_ramo_electron_A = probe.first;
+    sample.m_probe_ramo_hole_A = probe.second;
     sample.m_cumulative_collected_contact_charge_C = m_statistics.m_cumulative_collected_charge_C;
     sample.m_cumulative_injected_contact_charge_C = m_statistics.m_cumulative_injected_charge_C;
+    return sample;
+}
+
+void device_fbmc_simulation::record_history_sample() {
+    auto sample = current_sample();
     const auto count = m_statistics.m_cumulative_collected_charge_C.size();
     sample.m_collected_contact_currents_A.resize(count, 0.0);
     sample.m_injected_contact_currents_A.resize(count, 0.0);
@@ -648,183 +648,64 @@ void device_fbmc_simulation::run() {
 }
 
 void device_fbmc_simulation::export_particles_state_csv(const std::filesystem::path& filename) const {
-    std::ofstream out(filename);
-    if (!out) throw std::runtime_error("Could not write FBMC particle state CSV: " + filename.string());
-    out << std::setprecision(std::numeric_limits<double>::max_digits10);
-    out << "type,weight,time_s,x_um,y_um,z_um,kx_per_m,ky_per_m,kz_per_m,band_index\n";
+    device_io::ParticleWriter out(filename);
+    write_particles(out);
+    out.finish();
+}
+
+void device_fbmc_simulation::write_particles(device_io::ParticleSink& out) const {
     for (const auto& entry : m_particles) {
-        const auto& s = entry.m_carrier.state();
-        out << type_name(entry.m_carrier.get_type()) << ',' << entry.m_weight << ',' << s.m_time << ','
-            << s.m_position.x() << ',' << s.m_position.y() << ',' << s.m_position.z() << ',' << s.m_k_vector.x()
-            << ',' << s.m_k_vector.y() << ',' << s.m_k_vector.z() << ',' << s.m_band_index << '\n';
+        const auto& carrier = entry.m_carrier;
+        const auto& s = carrier.state();
+        device_io::ParticleState row{carrier.get_index(), carrier.get_type() == particle_type::hole, entry.m_weight,
+            m_time_s, device_io::Components::from(s.m_position), device_io::Components::from(s.m_velocity)};
+        row.from_fbmc(s);
+        out.write(row, entry.m_containing_element);
+    }
+}
+
+void restore_full_band_particle(particle& carrier, mesh_bz::ElectronPhonon& bands,
+                                fbmc_transport_kernel& transport, const device_io::ParticleState& row) {
+    auto& state = carrier.state();
+    if (row.model == device_io::Transport::FBMC) {
+        const auto [first, end] = row.hole ? bands.get_start_end_valence_band_idx() : bands.get_start_end_conduction_band_idx();
+        if (row.band < static_cast<std::size_t>(first) || row.band >= static_cast<std::size_t>(end))
+            throw std::invalid_argument("Invalid FBMC band for this carrier species");
+        state.m_k_vector = row.k_per_m.as<mesh::vector3>();
+        state.m_band_index = static_cast<int>(row.band);
+        auto* tetra = bands.find_tetra_at_location(state.m_k_vector);
+        if (!tetra) throw std::invalid_argument("Restart k point is outside the FBMC BZ mesh");
+        carrier.set_containing_bz_mesh_tetra(tetra);
+        carrier.update_energy();
+        carrier.update_group_velocity();
+    } else {
+        const auto velocity = row.velocity_m_per_s.as<mesh::vector3>();
+        if (row.model == device_io::Transport::PBMC) state.m_energy = row.energy_eV;
+        if (velocity.norm_squared() > 0) transport.set_velocity_direction_preserving_energy(carrier, velocity);
+        else if (row.model == device_io::Transport::PBMC)
+            transport.set_velocity_direction_preserving_energy(carrier, {1,0,0}, 1);
     }
 }
 
 std::size_t device_fbmc_simulation::load_particles_from_state_csv(const std::filesystem::path& filename) {
-    std::ifstream in(filename);
-    if (!in) throw std::runtime_error("Could not read FBMC particle state CSV: " + filename.string());
-    std::string line;
-    std::getline(in, line);
-    std::size_t loaded = 0;
-    std::optional<double> restart_time;
-    while (std::getline(in, line)) {
-        if (line.empty()) continue;
-        const auto f = split_csv(line);
-        if (f.size() < 10) throw std::invalid_argument("Malformed FBMC particle state CSV");
-        const auto type = parse_type(f[0]);
-        add_particle_at_position({std::stod(f[3]), std::stod(f[4]), std::stod(f[5])}, type, std::stod(f[1]));
+    if (m_time_s != 0 || !m_particles.empty()) throw std::invalid_argument("Load a population before adding particles");
+    std::size_t next = 0;
+    const auto loaded = device_io::read_particles(filename, [&](const device_io::ParticleState& row) {
+        const auto type = row.hole ? particle_type::hole : particle_type::electron;
+        m_next_particle_index = row.id;
+        add_particle_at_position(row.position_um.as<mesh::vector3>(), type, row.weight);
+        next = std::max(next, m_next_particle_index);
         auto& carrier = m_particles.back().m_carrier;
-        const double particle_time = std::stod(f[2]);
-        if (restart_time && std::abs(*restart_time - particle_time) > 1.0e-18) {
-            throw std::invalid_argument("All FBMC restart particles must have the same time");
+        restore_full_band_particle(carrier, *mesh_for(type), transport_for(type), row);
+        if (m_options.m_keep_particle_history) {
+            carrier.reset_history();
+            carrier.update_history();
         }
-        restart_time = particle_time;
-        carrier.state().m_time = particle_time;
-        carrier.state().m_k_vector = {std::stod(f[6]), std::stod(f[7]), std::stod(f[8])};
-        carrier.state().m_band_index = std::stoi(f[9]);
-        auto* bz_mesh = mesh_for(type);
-        auto* tetra = bz_mesh->find_tetra_at_location(carrier.state().m_k_vector);
-        if (tetra == nullptr) throw std::invalid_argument("Restart k point is outside the FBMC BZ mesh");
-        carrier.set_containing_bz_mesh_tetra(tetra);
-        carrier.update_energy();
-        carrier.update_group_velocity();
-        ++loaded;
-    }
-    if (restart_time) {
-        m_time_s = *restart_time;
-        m_iteration = static_cast<std::size_t>(std::llround(m_time_s / m_options.m_time_step_s));
-        m_history.clear();
-        record_history_sample();
-    }
+    });
+    m_next_particle_index = next;
+    m_history.clear();
+    record_history_sample();
     return loaded;
-}
-
-void device_fbmc_simulation::export_history_csv(const std::filesystem::path& filename) const {
-    std::ofstream out(filename);
-    if (!out) throw std::runtime_error("Could not write FBMC history CSV: " + filename.string());
-    out << "time_s,electrons,holes,electron_weight,hole_weight,mean_electron_energy_eV,mean_hole_energy_eV,"
-           "impact_events,ramo_electron_A,ramo_hole_A,probe_ramo_A";
-    const auto contacts = m_device.get_list_contacts();
-    for (const auto& contact : contacts) out << ",contact_" << contact.get_contact_name() << "_A";
-    for (const auto& contact : contacts) out << ",contact_" << contact.get_contact_name() << "_charge_C";
-    for (const auto& contact : contacts) out << ",contact_" << contact.get_contact_name() << "_injected_A";
-    for (const auto& contact : contacts) out << ",contact_" << contact.get_contact_name() << "_injected_charge_C";
-    for (const auto& contact : contacts) out << ",contact_" << contact.get_contact_name() << "_net_A";
-    for (const auto& contact : contacts) out << ",contact_" << contact.get_contact_name() << "_net_charge_C";
-    out << '\n' << std::setprecision(std::numeric_limits<double>::max_digits10);
-    for (const auto& s : m_history) {
-        out << s.m_time_s << ',' << s.m_electrons << ',' << s.m_holes << ',' << s.m_electron_weight << ','
-            << s.m_hole_weight << ',' << s.m_mean_electron_energy_eV << ',' << s.m_mean_hole_energy_eV << ','
-            << s.m_cumulative_impact_ionization_events << ',' << s.m_ramo_electron_current_A << ','
-            << s.m_ramo_hole_current_A << ',' << s.m_probe_ramo_current_A;
-        for (double value : s.m_collected_contact_currents_A) out << ',' << value;
-        for (double value : s.m_cumulative_collected_contact_charge_C) out << ',' << value;
-        for (double value : s.m_injected_contact_currents_A) out << ',' << value;
-        for (double value : s.m_cumulative_injected_contact_charge_C) out << ',' << value;
-        for (std::size_t i = 0; i < contacts.size(); ++i) {
-            out << ',' << s.m_collected_contact_currents_A[i] - s.m_injected_contact_currents_A[i];
-        }
-        for (std::size_t i = 0; i < contacts.size(); ++i) {
-            out << ',' << s.m_cumulative_collected_contact_charge_C[i] - s.m_cumulative_injected_contact_charge_C[i];
-        }
-        out << '\n';
-    }
-}
-
-void device_fbmc_simulation::export_particles_vtp(const std::filesystem::path& filename) const {
-    std::ofstream out(filename);
-    if (!out) throw std::runtime_error("Could not write FBMC VTP file: " + filename.string());
-    const auto write_array = [&](const char* name, const char* type, int components, const auto& value_at) {
-        out << "<DataArray type=\"" << type << "\" Name=\"" << name << "\" NumberOfComponents=\""
-            << components << "\" format=\"ascii\">\n";
-        for (const auto& entry : m_particles) {
-            const auto value = value_at(entry);
-            if constexpr (std::is_same_v<decltype(value), const vector3>) {
-                out << value.x() << ' ' << value.y() << ' ' << value.z() << ' ';
-            } else {
-                out << value << ' ';
-            }
-        }
-        out << "\n</DataArray>\n";
-    };
-    const auto field_V_per_cm = [this](const auto& entry) {
-        return local_electric_field_V_per_m(entry) / units::electric_field_V_per_cm_to_V_per_m;
-    };
-    out << std::setprecision(std::numeric_limits<double>::max_digits10)
-        << "<?xml version=\"1.0\"?>\n<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
-           "<PolyData><Piece NumberOfPoints=\"" << m_particles.size() << "\" NumberOfVerts=\"" << m_particles.size()
-        << "\" NumberOfLines=\"0\" NumberOfStrips=\"0\" NumberOfPolys=\"0\">\n"
-           "<PointData Scalars=\"energy_eV\" Vectors=\"velocity_m_per_s\" GlobalIds=\"particle_index\">\n";
-    write_array("particle_index", "Int64", 1, [](const auto& entry) { return entry.m_carrier.get_index(); });
-    write_array("particle_type", "Int32", 1, [](const auto& entry) {
-        return entry.m_carrier.get_type() == particle_type::electron ? 0 : 1;
-    });
-    write_array("time_s", "Float64", 1, [](const auto& entry) { return entry.m_carrier.state().m_time; });
-    write_array("energy_eV", "Float64", 1, [](const auto& entry) { return entry.m_carrier.state().m_energy; });
-    write_array("lattice_temperature_K", "Float64", 1, [this](const auto&) { return m_options.m_lattice_temperature_K; });
-    write_array("weight", "Float64", 1, [](const auto& entry) { return entry.m_weight; });
-    write_array("band_index", "Int32", 1, [](const auto& entry) { return entry.m_carrier.state().m_band_index; });
-    write_array("signed_charge_C", "Float64", 1, [](const auto& entry) {
-        return signed_charge_C(entry.m_carrier.get_type());
-    });
-    write_array("electric_field_norm_V_per_cm", "Float64", 1, [&](const auto& entry) {
-        return field_V_per_cm(entry).norm();
-    });
-    write_array("velocity_m_per_s", "Float64", 3, [](const auto& entry) { return entry.m_carrier.state().m_velocity; });
-    write_array("k_1_per_m", "Float64", 3, [](const auto& entry) { return entry.m_carrier.state().m_k_vector; });
-    write_array("electric_field_V_per_cm", "Float64", 3, field_V_per_cm);
-    out << "</PointData><Points>\n";
-    write_array("position_um", "Float64", 3, [](const auto& entry) { return entry.m_carrier.state().m_position; });
-    out << "</Points><Verts><DataArray type=\"Int64\" Name=\"connectivity\" format=\"ascii\">\n";
-    for (std::size_t i = 0; i < m_particles.size(); ++i) out << i << ' ';
-    out << "\n</DataArray><DataArray type=\"Int64\" Name=\"offsets\" format=\"ascii\">\n";
-    for (std::size_t i = 1; i <= m_particles.size(); ++i) out << i << ' ';
-    out << "\n</DataArray></Verts></Piece></PolyData></VTKFile>\n";
-    out.close();
-    if (!out) throw std::runtime_error("Could not finish writing FBMC VTP file: " + filename.string());
-}
-
-void device_fbmc_simulation::export_mesh_vtu(const std::filesystem::path& filename, double effective_depth_um) const {
-    const auto& mesh = *m_device.get_p_mesh();
-    const auto elements = mesh.get_list_bulk_element();
-    const bool is_2d = mesh.get_dimension() == 2;
-    if (is_2d && (!(effective_depth_um > 0.0) || !std::isfinite(effective_depth_um))) {
-        throw std::invalid_argument("FBMC VTU export requires a finite positive 2D effective depth");
-    }
-    std::unordered_map<const mesh::element*, std::size_t> indices;
-    indices.reserve(elements.size());
-    for (std::size_t i = 0; i < elements.size(); ++i) indices.emplace(elements[i].get(), i);
-
-    std::vector<file::device_cell_diagnostics> diagnostics(elements.size());
-    std::vector<double> weights(elements.size());
-    std::vector<std::size_t> counts(elements.size());
-    for (const auto& entry : m_particles) {
-        const auto index = indices.at(entry.m_containing_element);
-        const auto& state = entry.m_carrier.state();
-        auto& cell = diagnostics[index];
-        weights[index] += entry.m_weight;
-        ++counts[index];
-        cell.average_energy_eV += entry.m_weight * state.m_energy;
-        cell.average_speed_m_per_s += state.m_velocity.norm();
-        cell.current_density_A_per_m2 += entry.m_weight * signed_charge_C(entry.m_carrier.get_type()) * state.m_velocity;
-    }
-    for (std::size_t i = 0; i < elements.size(); ++i) {
-        const auto& element = *elements[i];
-        auto& cell = diagnostics[i];
-        if (counts[i] > 0) {
-            cell.average_energy_eV /= weights[i];
-            cell.average_speed_m_per_s /= static_cast<double>(counts[i]);
-        }
-        const double volume_m3 = std::abs(element.get_measure()) * (is_2d ? effective_depth_um : 1.0) *
-                                 std::pow(units::micron_to_meter, 3);
-        if (volume_m3 > 0.0) cell.current_density_A_per_m2 /= volume_m3;
-        const auto field_V_per_m = m_options.m_use_constant_electric_field
-                                       ? m_options.m_constant_electric_field_V_per_m
-                                       : element.interpolate_electric_field_at_location(element.get_barycenter()) *
-                                             m_options.m_device_field_to_V_per_m;
-        cell.electric_field_V_per_cm = field_V_per_m / units::electric_field_V_per_cm_to_V_per_m;
-    }
-    file::export_as_vtu(mesh, filename.string(), diagnostics);
 }
 
 }  // namespace uepm::fbmc

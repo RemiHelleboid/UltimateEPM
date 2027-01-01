@@ -66,7 +66,6 @@ class self_consistent_device_pbmc_simulation_2d : public self_consistent_device_
     // 2D-specific methods
     double scale_integrated_2d_doping_to_carriers(double integrated_doping) const;
     double charge_deposition_factor(std::size_t accumulation_steps) const;
-    double current_density_cell_volume_m3(const mesh::element& element) const override;
 
  public:
     self_consistent_device_pbmc_simulation_2d(const device::device&                         simulation_device,
@@ -90,7 +89,6 @@ class self_consistent_device_pbmc_simulation_2d : public self_consistent_device_
     void reset_element_charges();
     void recompute_vertex_space_charge_from_element_charges(std::size_t accumulation_steps);
 
-    void export_current_state();
 };
 
 }  // namespace uepm::PBMC

@@ -111,13 +111,9 @@ TEST_CASE("Testing PBMC Simulation 2d on a NMOS.") {
 
     const std::string output_dir =
         config.output_dir.empty() ? uepm::PBMC::make_default_output_directory(config.mesh_file) : config.output_dir;
-    const std::string trajectory_dir  = fmt::format("{}/trajectory", output_dir);
     device_options.m_output_directory = output_dir;
 
     std::filesystem::create_directories(output_dir);
-    if (config.device_options.m_export_time_step || config.device_options.m_keep_particles_history) {
-        std::filesystem::create_directories(trajectory_dir);
-    }
 
     fmt::print("Loading mesh: {}\n", config.mesh_file);
 
@@ -188,8 +184,6 @@ TEST_CASE("Testing PBMC Simulation 2d on a NMOS.") {
                                                                      config.number_electrons_start,
                                                                      config.number_holes_start,
                                                                      config.seed_random_generator);
-
-    simulation.set_prefix_export_trajectory_filename(trajectory_dir);
 
     simulation.run_self_consistent_transport_simulation();
     REQUIRE(simulation.get_current_time().has_value());

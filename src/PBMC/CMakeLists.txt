@@ -62,3 +62,4 @@ target_compile_definitions(
     UEPM_BUILD_TYPE="${CMAKE_BUILD_TYPE}"
     UEPM_COMPILER="${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}"
 )
+target_link_libraries(lib_PBMC PUBLIC uepm::device_io)

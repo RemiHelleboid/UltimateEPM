@@ -9,6 +9,9 @@
  *
  */
 
+#include "device_visualization.hpp"
+#include "device_trajectories.hpp"
+#include "device_particles.hpp"
 #include "self_consistent_device_mmmc_simulation_2d.hpp"
 
 #include <fmt/core.h>
@@ -38,10 +41,6 @@ double local_net_doping_cm_3(const mesh::element& element, const mesh::vector3& 
     return finite_or_zero(element.interpolate_doping_at_location(position_um));
 }
 
-double admc_signed_charge_C(const ADMC::device_admc_particle& particle) {
-    return particle.weight * ADMC::carrier_charge_sign(particle.particle.type()) * constants::q_e;
-}
-
 }  // namespace
 
 void options_device_MMMC::synchronize_from_pbmc() {
@@ -54,7 +53,6 @@ void options_device_MMMC::synchronize_from_pbmc() {
     m_admc.m_stop_when_no_electrons    = m_pbmc.m_stop_simu_when_no_electron_remaining;
     m_admc.m_export_time_step          = m_pbmc.m_export_time_step;
     m_admc.m_frequency_export          = m_pbmc.m_frequency_export_trajectory;
-    m_admc.m_prefix_export_filename    = m_pbmc.m_prefix_export_filename;
     m_admc.m_boundary_reflection_model = m_pbmc.m_boundary_reflection_model;
     m_admc.m_current_probe.m_enabled   = m_pbmc.m_current_probe.m_enabled;
     m_admc.m_current_probe.m_box_um    = m_pbmc.m_current_probe.m_box_um;
@@ -151,12 +149,6 @@ double self_consistent_device_mmmc_simulation_2d::charge_deposition_factor(std::
         throw std::invalid_argument("MMMC accumulation steps must be positive.");
     }
     return 1.0 / (static_cast<double>(accumulation_steps) * m_self_consistent_options.m_effective_depth_um);
-}
-
-double self_consistent_device_mmmc_simulation_2d::current_density_cell_volume_m3(const mesh::element& element) const {
-    const double area_um2             = std::abs(element.get_measure());
-    const double effective_volume_um3 = area_um2 * m_self_consistent_options.m_effective_depth_um;
-    return effective_volume_um3 * std::pow(units::micron_to_meter, 3);
 }
 
 void self_consistent_device_mmmc_simulation_2d::initialize_contact_elements() {
@@ -282,7 +274,33 @@ void self_consistent_device_mmmc_simulation_2d::initialize_poisson_solver() {
 
 void self_consistent_device_mmmc_simulation_2d::initialize_particles_for_self_consistent_run() {
     if (!common_options().m_initial_particle_state_file.empty()) {
-        load_particles_from_state_csv(common_options().m_initial_particle_state_file);
+        m_list_particles.clear();
+        m_admc_particles.clear();
+        m_state.m_counter_particles_created = 0;
+        device_io::read_particles(common_options().m_initial_particle_state_file, [&](const device_io::ParticleState& row) {
+            if (m_list_particles.size() + m_admc_particles.size() >= m_simulation_options.m_max_number_particle)
+                throw std::invalid_argument("MMMC restart exceeds simulation.max_particles");
+            if (row.model != device_io::Transport::ADMC) {
+                restore_particle(row);
+                return;
+            }
+            auto position = row.position_um.as<mesh::vector3>();
+            position.to_2d_inplace();
+            auto* element = m_device.find_element_at_location(position);
+            if (!element || m_device.get_material_name_at_element(element) != "Silicon")
+                throw std::invalid_argument("Particle outside silicon transport region");
+            const auto type = row.hole ? ADMC::carrier_type::hole : ADMC::carrier_type::electron;
+            ADMC::device_admc_particle entry{.particle = ADMC::admc_particle(row.id, type, to_admc_position_m(position)),
+                .containing_element = element, .weight = row.weight, .crossed_contact = false};
+            auto& state = entry.particle.state();
+            row.restore_admc(state);
+            const auto env = local_admc_environment(entry);
+            state.lattice_temperature_K = env.lattice_temperature_K;
+            state.electric_field_V_per_m = env.electric_field_V_per_m;
+            state.doping_concentration_cm_3 = env.doping_concentration_cm_3;
+            m_admc_particles.push_back(std::move(entry));
+            m_state.m_counter_particles_created = std::max(m_state.m_counter_particles_created, row.id + 1);
+        });
         flatten_particle_positions_for_2d();
     } else if (common_options().m_initialize_particles_from_doping) {
         place_initial_charges_according_to_doping(common_options().m_initial_particle_weight);
@@ -706,6 +724,7 @@ void self_consistent_device_mmmc_simulation_2d::update_admc_element_and_check_bo
     const mesh::vector3 previous_position_um = to_mesh_position_um(particle.particle.state().previous_position_m);
     if (const auto crossing = m_device.find_first_contact_crossing(previous_position_um, current_position_um);
         crossing.has_value()) {
+        if (m_trajectories) m_trajectories->collect(particle.particle.index(),device_io::Transport::ADMC);
         record_contact_collection(to_pbmc_type(particle.particle.type()), particle.weight, crossing->contact_index);
         particle.crossed_contact = true;
         return;
@@ -785,6 +804,13 @@ void self_consistent_device_mmmc_simulation_2d::apply_transport_policy(bool filt
     m_last_filter_eligible_counters.admc_to_pbmc   = pools.m_last_filter_eligible_counters.m_admc_to_pbmc;
     m_last_rejected_transfer_counters.pbmc_to_admc = pools.m_last_rejected_transfer_counters.m_pbmc_to_admc;
     m_last_rejected_transfer_counters.admc_to_pbmc = pools.m_last_rejected_transfer_counters.m_admc_to_pbmc;
+    if (m_trajectories) {
+        using device_io::Transport;
+        for (const auto& event : pools.m_last_transfer_events) {
+            const bool pb = event.direction == transfer_direction::pbmc_to_admc;
+            m_trajectories->transfer(event.particle_index,pb?Transport::PBMC:Transport::ADMC,pb?Transport::ADMC:Transport::PBMC);
+        }
+    }
     if (filter_crossings) {
         m_total_transfer_counters.pbmc_to_admc += m_last_transfer_counters.pbmc_to_admc;
         m_total_transfer_counters.admc_to_pbmc += m_last_transfer_counters.admc_to_pbmc;
@@ -1004,97 +1030,21 @@ std::size_t self_consistent_device_mmmc_simulation_2d::total_admc_to_pbmc_transf
     return m_total_transfer_counters.admc_to_pbmc;
 }
 
-void self_consistent_device_mmmc_simulation_2d::export_current_mmmc_snapshot() const {
-    PBMC::device_pbmc_simulation::export_current_snapshot();
-    const std::filesystem::path base_directory(m_simulation_options.m_prefix_export_filename);
-    export_current_mmmc_particles_as_vtp((base_directory / "particles").string());
-}
-
 void self_consistent_device_mmmc_simulation_2d::export_mmmc_particle_state_csv(const std::string& filename) const {
-    std::filesystem::path output_path(filename);
-    if (output_path.has_parent_path()) {
-        std::filesystem::create_directories(output_path.parent_path());
-    }
-
-    std::ofstream stream(filename);
-    if (!stream.is_open()) {
-        throw std::runtime_error(fmt::format("Could not open MMMC particle CSV file '{}'", filename));
-    }
-    stream << std::setprecision(std::numeric_limits<double>::max_digits10);
-    stream << "particle_index,carrier_type_code,carrier_type_name,transport_method_code,transport_method_name,"
-              "has_pbmc_state,has_admc_state,time_s,x_um,y_um,z_um,vx_m_per_s,vy_m_per_s,vz_m_per_s,"
-              "drift_vx_m_per_s,drift_vy_m_per_s,drift_vz_m_per_s,local_kx_1_per_m,local_ky_1_per_m,"
-              "local_kz_1_per_m,energy_eV,gamma_eV,valley_index,mobility_m2_per_V_s,diffusion_m2_per_s,"
-              "doping_concentration_cm_3,lattice_temperature_K,electric_field_x_V_per_m,"
-              "electric_field_y_V_per_m,electric_field_z_V_per_m,electric_field_norm_V_per_m,"
-              "electric_field_x_V_per_cm,electric_field_y_V_per_cm,electric_field_z_V_per_cm,"
-              "electric_field_norm_V_per_cm,weight,signed_charge_C\n";
-
-    for (const auto& p_particle : m_list_particles) {
-        const auto& particle               = *p_particle;
-        const auto& state                  = particle.state();
-        const auto  electric_field_V_per_m = state.electric_field * units::electric_field_V_per_cm_to_V_per_m;
-        stream << particle.index() << ',' << static_cast<int>(particle.type()) << ','
-               << PBMC::carrier_type_to_string(particle.type()) << ",0,PBMC,1,0," << state.time << ','
-               << state.position.x() << ',' << state.position.y() << ',' << state.position.z() << ','
-               << state.velocity.x() << ',' << state.velocity.y() << ',' << state.velocity.z() << ",0,0,0,"
-               << state.local_k.x() << ',' << state.local_k.y() << ',' << state.local_k.z() << ','
-               << state.kinetic_energy << ',' << state.gamma << ',' << static_cast<long long>(state.valley_index)
-               << ",0,0," << state.doping_concentration_cm_3 << ',' << state.lattice_temperature_K << ','
-               << electric_field_V_per_m.x() << ',' << electric_field_V_per_m.y() << ',' << electric_field_V_per_m.z()
-               << ',' << electric_field_V_per_m.norm() << ',' << state.electric_field.x() << ','
-               << state.electric_field.y() << ',' << state.electric_field.z() << ',' << state.electric_field.norm()
-               << ',' << particle.weight() << ',' << particle.get_signed_charge() << '\n';
-    }
-
-    for (const auto& particle : m_admc_particles) {
-        const auto& state                   = particle.particle.state();
-        const auto  position_um             = to_mesh_position_um(state.position_m);
-        const auto  electric_field_V_per_cm = state.electric_field_V_per_m * 0.01;
-        stream << particle.particle.index() << ',' << static_cast<int>(to_pbmc_type(particle.particle.type())) << ','
-               << ADMC::carrier_type_name(particle.particle.type()) << ",1,ADMC,0,1," << state.time_s << ','
-               << position_um.x() << ',' << position_um.y() << ',' << position_um.z() << ','
-               << state.total_velocity_m_per_s.x() << ',' << state.total_velocity_m_per_s.y() << ','
-               << state.total_velocity_m_per_s.z() << ',' << state.drift_velocity_m_per_s.x() << ','
-               << state.drift_velocity_m_per_s.y() << ',' << state.drift_velocity_m_per_s.z() << ",0,0,0,0,0,-1,"
-               << state.mobility_m2_per_V_s << ',' << state.diffusion_m2_per_s << ',' << state.doping_concentration_cm_3
-               << ',' << state.lattice_temperature_K << ',' << state.electric_field_V_per_m.x() << ','
-               << state.electric_field_V_per_m.y() << ',' << state.electric_field_V_per_m.z() << ','
-               << state.electric_field_V_per_m.norm() << ',' << electric_field_V_per_cm.x() << ','
-               << electric_field_V_per_cm.y() << ',' << electric_field_V_per_cm.z() << ','
-               << electric_field_V_per_cm.norm() << ',' << particle.weight << ',' << admc_signed_charge_C(particle)
-               << '\n';
-    }
+    device_io::ParticleWriter out(filename);
+    write_particles(out);
+    out.finish();
 }
 
-void self_consistent_device_mmmc_simulation_2d::export_all_mmmc_trajectories_as_csv(
-    const std::string& directory) const {
-    const std::filesystem::path output_directory(directory);
-    std::filesystem::create_directories(output_directory);
-    PBMC::device_pbmc_simulation::export_all_trajectories_as_csv((output_directory / "pbmc_particle_").string());
-
-    for (const auto& particle : m_admc_particles) {
-        const auto    filename = output_directory / fmt::format("admc_particle_{}.csv", particle.particle.index());
-        std::ofstream stream(filename);
-        if (!stream.is_open()) {
-            throw std::runtime_error(fmt::format("Could not open MMMC ADMC trajectory '{}'.", filename.string()));
-        }
-        stream << std::setprecision(std::numeric_limits<double>::max_digits10);
-        stream << "time_s,x_um,y_um,z_um,vx_m_per_s,vy_m_per_s,vz_m_per_s,drift_vx_m_per_s,"
-                  "drift_vy_m_per_s,drift_vz_m_per_s,mobility_m2_per_V_s,diffusion_m2_per_s,"
-                  "doping_concentration_cm_3,lattice_temperature_K,electric_field_x_V_per_m,"
-                  "electric_field_y_V_per_m,electric_field_z_V_per_m\n";
-        for (const auto& snapshot : particle.particle.history().snapshots()) {
-            const auto position_um = snapshot.position_m * units::meter_to_micron;
-            stream << snapshot.time_s << ',' << position_um.x() << ',' << position_um.y() << ',' << position_um.z()
-                   << ',' << snapshot.total_velocity_m_per_s.x() << ',' << snapshot.total_velocity_m_per_s.y() << ','
-                   << snapshot.total_velocity_m_per_s.z() << ',' << snapshot.drift_velocity_m_per_s.x() << ','
-                   << snapshot.drift_velocity_m_per_s.y() << ',' << snapshot.drift_velocity_m_per_s.z() << ','
-                   << snapshot.mobility_m2_per_V_s << ',' << snapshot.diffusion_m2_per_s << ','
-                   << snapshot.doping_concentration_cm_3 << ',' << snapshot.lattice_temperature_K << ','
-                   << snapshot.electric_field_V_per_m.x() << ',' << snapshot.electric_field_V_per_m.y() << ','
-                   << snapshot.electric_field_V_per_m.z() << '\n';
-        }
+void self_consistent_device_mmmc_simulation_2d::write_particles(device_io::ParticleSink& out) const {
+    write_pbmc_particles(out);
+    for (const auto& entry : m_admc_particles) {
+        const auto& p = entry.particle;
+        const auto& s = p.state();
+        device_io::ParticleState row{p.index(), p.type() == ADMC::carrier_type::hole, entry.weight, m_state.m_time_s,
+            device_io::Components::from(to_mesh_position_um(s.position_m)), device_io::Components::from(s.total_velocity_m_per_s)};
+        row.from_admc(s);
+        out.write(row, entry.containing_element);
     }
 }
 
@@ -1133,272 +1083,9 @@ void self_consistent_device_mmmc_simulation_2d::export_interface_diagnostics_csv
     }
 }
 
-void self_consistent_device_mmmc_simulation_2d::export_current_mmmc_particles_as_vtp(
-    const std::string& directory) const {
-    const std::filesystem::path output_directory(directory);
-    std::filesystem::create_directories(output_directory);
-
-    const std::string           filename = fmt::format("particles_{:012d}.vtp", m_state.m_iteration);
-    const std::filesystem::path vtp_path = output_directory / filename;
-    const std::filesystem::path pvd_path = output_directory / "particles.pvd";
-    std::ofstream               stream(vtp_path);
-    if (!stream.is_open()) {
-        throw std::runtime_error(fmt::format("Could not open MMMC particle VTP file '{}'", vtp_path.string()));
-    }
-
-    const std::size_t number_particles = m_list_particles.size() + m_admc_particles.size();
-    stream << std::setprecision(std::numeric_limits<double>::max_digits10);
-    stream << "<?xml version=\"1.0\"?>\n";
-    stream << "<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\">\n";
-    stream << "  <PolyData>\n";
-    stream << "    <Piece NumberOfPoints=\"" << number_particles << "\" NumberOfVerts=\"" << number_particles
-           << "\" NumberOfLines=\"0\" NumberOfStrips=\"0\" NumberOfPolys=\"0\">\n";
-    stream << "      <PointData Scalars=\"energy_eV\" Vectors=\"velocity_m_per_s\">\n";
-
-    stream << "        <DataArray type=\"Int64\" Name=\"particle_index\" format=\"ascii\">\n          ";
-    for (const auto& p_particle : m_list_particles) {
-        stream << static_cast<long long>(p_particle->index()) << ' ';
-    }
-    for (const auto& particle : m_admc_particles) {
-        stream << static_cast<long long>(particle.particle.index()) << ' ';
-    }
-    stream << "\n        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Int32\" Name=\"particle_type\" format=\"ascii\">\n          ";
-    for (const auto& p_particle : m_list_particles) {
-        stream << static_cast<int>(p_particle->type()) << ' ';
-    }
-    for (const auto& particle : m_admc_particles) {
-        stream << static_cast<int>(to_pbmc_type(particle.particle.type())) << ' ';
-    }
-    stream << "\n        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Int32\" Name=\"transport_method\" format=\"ascii\">\n          ";
-    for (std::size_t i = 0; i < m_list_particles.size(); ++i) {
-        stream << 0 << ' ';
-    }
-    for (std::size_t i = 0; i < m_admc_particles.size(); ++i) {
-        stream << 1 << ' ';
-    }
-    stream << "\n        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Int32\" Name=\"has_pbmc_state\" format=\"ascii\">\n          ";
-    for (std::size_t i = 0; i < m_list_particles.size(); ++i) {
-        stream << 1 << ' ';
-    }
-    for (std::size_t i = 0; i < m_admc_particles.size(); ++i) {
-        stream << 0 << ' ';
-    }
-    stream << "\n        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Int32\" Name=\"has_admc_state\" format=\"ascii\">\n          ";
-    for (std::size_t i = 0; i < m_list_particles.size(); ++i) {
-        stream << 0 << ' ';
-    }
-    for (std::size_t i = 0; i < m_admc_particles.size(); ++i) {
-        stream << 1 << ' ';
-    }
-    stream << "\n        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Float64\" Name=\"time_s\" format=\"ascii\">\n          ";
-    for (const auto& p_particle : m_list_particles) {
-        stream << p_particle->state().time << ' ';
-    }
-    for (const auto& particle : m_admc_particles) {
-        stream << particle.particle.state().time_s << ' ';
-    }
-    stream << "\n        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Float64\" Name=\"energy_eV\" format=\"ascii\">\n          ";
-    for (const auto& p_particle : m_list_particles) {
-        stream << p_particle->state().kinetic_energy << ' ';
-    }
-    for (std::size_t i = 0; i < m_admc_particles.size(); ++i) {
-        stream << 0.0 << ' ';
-    }
-    stream << "\n        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Float64\" Name=\"lattice_temperature_K\" format=\"ascii\">\n          ";
-    for (const auto& p_particle : m_list_particles) {
-        stream << p_particle->state().lattice_temperature_K << ' ';
-    }
-    for (const auto& particle : m_admc_particles) {
-        stream << particle.particle.state().lattice_temperature_K << ' ';
-    }
-    stream << "\n        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Float64\" Name=\"weight\" format=\"ascii\">\n          ";
-    for (const auto& p_particle : m_list_particles) {
-        stream << p_particle->weight() << ' ';
-    }
-    for (const auto& particle : m_admc_particles) {
-        stream << particle.weight << ' ';
-    }
-    stream << "\n        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Float64\" Name=\"mobility_m2_per_V_s\" format=\"ascii\">\n          ";
-    for (std::size_t i = 0; i < m_list_particles.size(); ++i) {
-        stream << 0.0 << ' ';
-    }
-    for (const auto& particle : m_admc_particles) {
-        stream << particle.particle.state().mobility_m2_per_V_s << ' ';
-    }
-    stream << "\n        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Float64\" Name=\"diffusion_m2_per_s\" format=\"ascii\">\n          ";
-    for (std::size_t i = 0; i < m_list_particles.size(); ++i) {
-        stream << 0.0 << ' ';
-    }
-    for (const auto& particle : m_admc_particles) {
-        stream << particle.particle.state().diffusion_m2_per_s << ' ';
-    }
-    stream << "\n        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Float64\" Name=\"doping_concentration_cm_3\" format=\"ascii\">\n          ";
-    for (const auto& p_particle : m_list_particles) {
-        stream << p_particle->state().doping_concentration_cm_3 << ' ';
-    }
-    for (const auto& particle : m_admc_particles) {
-        stream << particle.particle.state().doping_concentration_cm_3 << ' ';
-    }
-    stream << "\n        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Int32\" Name=\"valley_index\" format=\"ascii\">\n          ";
-    for (const auto& p_particle : m_list_particles) {
-        stream << static_cast<int>(p_particle->state().valley_index) << ' ';
-    }
-    for (std::size_t i = 0; i < m_admc_particles.size(); ++i) {
-        stream << -1 << ' ';
-    }
-    stream << "\n        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Float64\" Name=\"signed_charge_C\" format=\"ascii\">\n          ";
-    for (const auto& p_particle : m_list_particles) {
-        stream << p_particle->get_signed_charge() << ' ';
-    }
-    for (const auto& particle : m_admc_particles) {
-        stream << admc_signed_charge_C(particle) << ' ';
-    }
-    stream << "\n        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Float64\" Name=\"electric_field_norm_V_per_cm\" format=\"ascii\">\n          ";
-    for (const auto& p_particle : m_list_particles) {
-        stream << p_particle->state().electric_field.norm() << ' ';
-    }
-    for (const auto& particle : m_admc_particles) {
-        stream << particle.particle.state().electric_field_V_per_m.norm() * 0.01 << ' ';
-    }
-    stream << "\n        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Float64\" Name=\"velocity_m_per_s\" NumberOfComponents=\"3\" "
-              "format=\"ascii\">\n          ";
-    for (const auto& p_particle : m_list_particles) {
-        const auto& velocity = p_particle->state().velocity;
-        stream << velocity.x() << ' ' << velocity.y() << ' ' << velocity.z() << ' ';
-    }
-    for (const auto& particle : m_admc_particles) {
-        const auto& velocity = particle.particle.state().total_velocity_m_per_s;
-        stream << velocity.x() << ' ' << velocity.y() << ' ' << velocity.z() << ' ';
-    }
-    stream << "\n        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Float64\" Name=\"drift_velocity_m_per_s\" NumberOfComponents=\"3\" "
-              "format=\"ascii\">\n          ";
-    for (std::size_t i = 0; i < m_list_particles.size(); ++i) {
-        stream << "0 0 0 ";
-    }
-    for (const auto& particle : m_admc_particles) {
-        const auto& velocity = particle.particle.state().drift_velocity_m_per_s;
-        stream << velocity.x() << ' ' << velocity.y() << ' ' << velocity.z() << ' ';
-    }
-    stream << "\n        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Float64\" Name=\"local_k_1_per_m\" NumberOfComponents=\"3\" "
-              "format=\"ascii\">\n          ";
-    for (const auto& p_particle : m_list_particles) {
-        const auto& local_k = p_particle->state().local_k;
-        stream << local_k.x() << ' ' << local_k.y() << ' ' << local_k.z() << ' ';
-    }
-    for (std::size_t i = 0; i < m_admc_particles.size(); ++i) {
-        stream << "0 0 0 ";
-    }
-    stream << "\n        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Float64\" Name=\"electric_field_V_per_m\" NumberOfComponents=\"3\" "
-              "format=\"ascii\">\n          ";
-    for (const auto& p_particle : m_list_particles) {
-        const auto electric_field = p_particle->state().electric_field * units::electric_field_V_per_cm_to_V_per_m;
-        stream << electric_field.x() << ' ' << electric_field.y() << ' ' << electric_field.z() << ' ';
-    }
-    for (const auto& particle : m_admc_particles) {
-        const auto& electric_field = particle.particle.state().electric_field_V_per_m;
-        stream << electric_field.x() << ' ' << electric_field.y() << ' ' << electric_field.z() << ' ';
-    }
-    stream << "\n        </DataArray>\n";
-
-    stream << "        <DataArray type=\"Float64\" Name=\"electric_field_V_per_cm\" NumberOfComponents=\"3\" "
-              "format=\"ascii\">\n          ";
-    for (const auto& p_particle : m_list_particles) {
-        const auto& electric_field = p_particle->state().electric_field;
-        stream << electric_field.x() << ' ' << electric_field.y() << ' ' << electric_field.z() << ' ';
-    }
-    for (const auto& particle : m_admc_particles) {
-        const auto electric_field = particle.particle.state().electric_field_V_per_m * 0.01;
-        stream << electric_field.x() << ' ' << electric_field.y() << ' ' << electric_field.z() << ' ';
-    }
-    stream << "\n        </DataArray>\n";
-
-    stream << "      </PointData>\n";
-    stream << "      <Points>\n";
-    stream << "        <DataArray type=\"Float64\" Name=\"position_um\" NumberOfComponents=\"3\" format=\"ascii\">\n"
-              "          ";
-    for (const auto& p_particle : m_list_particles) {
-        const auto& position = p_particle->state().position;
-        stream << position.x() << ' ' << position.y() << ' ' << position.z() << ' ';
-    }
-    for (const auto& particle : m_admc_particles) {
-        const auto position = to_mesh_position_um(particle.particle.state().position_m);
-        stream << position.x() << ' ' << position.y() << ' ' << position.z() << ' ';
-    }
-    stream << "\n        </DataArray>\n";
-    stream << "      </Points>\n";
-    stream << "      <Verts>\n";
-    stream << "        <DataArray type=\"Int64\" Name=\"connectivity\" format=\"ascii\">\n          ";
-    for (std::size_t i = 0; i < number_particles; ++i) {
-        stream << static_cast<long long>(i) << ' ';
-    }
-    stream << "\n        </DataArray>\n";
-    stream << "        <DataArray type=\"Int64\" Name=\"offsets\" format=\"ascii\">\n          ";
-    for (std::size_t i = 0; i < number_particles; ++i) {
-        stream << static_cast<long long>(i + 1) << ' ';
-    }
-    stream << "\n        </DataArray>\n";
-    stream << "      </Verts>\n";
-    stream << "    </Piece>\n";
-    stream << "  </PolyData>\n";
-    stream << "</VTKFile>\n";
-
-    const auto already_recorded =
-        std::find_if(m_particle_vtp_export_records.begin(),
-                     m_particle_vtp_export_records.end(),
-                     [&](const PBMC::vtk_time_series_record& record) { return record.m_filename == filename; });
-    if (already_recorded == m_particle_vtp_export_records.end()) {
-        m_particle_vtp_export_records.push_back(
-            PBMC::vtk_time_series_record{.m_time_s = m_state.m_time_s, .m_filename = filename});
-    }
-    write_particle_vtp_time_collection(pvd_path.string());
-}
-
 void self_consistent_device_mmmc_simulation_2d::run_self_consistent_transport_simulation() {
     const std::size_t total_iterations =
         static_cast<std::size_t>(std::ceil(m_simulation_options.m_t_max / m_simulation_options.m_time_step));
-
-    const std::string history_filename = initialize_simulation_history_file();
-    std::fstream      history_stream(history_filename, std::ios::app);
-    history_stream << std::setprecision(std::numeric_limits<double>::max_digits10);
-    if (!history_stream.is_open()) {
-        throw std::runtime_error("Could not open MMMC simulation history CSV file '" + history_filename + "'.");
-    }
 
     fmt::print("START 2D SELF-CONSISTENT MMMC SIMULATION\n");
     fmt::print("Total iterations: {}\n", total_iterations);
@@ -1431,7 +1118,6 @@ void self_consistent_device_mmmc_simulation_2d::run_self_consistent_transport_si
         !common_options().m_frozen_field_mode && common_options().m_nonlinear_steady_state_poisson
             ? common_options().m_nonlinear_poisson_warmup_steps
             : 0;
-    bool terminated_early = false;
 
     const auto finalize_poisson_batch = [&](double sample_time_s) {
         if (common_options().m_frozen_field_mode) {
@@ -1467,16 +1153,24 @@ void self_consistent_device_mmmc_simulation_2d::run_self_consistent_transport_si
     };
 
     reset_element_charges();
+    const auto export_frame = [&](bool final = false) {
+        if (m_trajectories) m_trajectories->sample(m_state.m_iteration, m_state.m_time_s, [&](auto& sink) { write_particles(sink); });
+        if (!m_visualization || !m_visualization->due(m_state.m_iteration, final)) return;
+        // Refresh the plotted gradient without replacing the transport field.
+        m_poisson_solver.add_solution_to_mesh_functions("PoissonSolution", false);
+        m_device.get_p_mesh()->create_gradient_function("PoissonSolution", "PoissonSolution_gradient");
+        m_visualization->frame(m_state.m_iteration, m_state.m_time_s, *m_device.get_p_mesh(),
+                               [&](auto& sink) { write_particles(sink); });
+    };
+    export_frame();
     while (m_state.m_iteration < total_iterations) {
         if (m_state.m_iteration > 10 && m_simulation_options.m_stop_simu_when_no_electron_remaining &&
             get_total_number_electrons() == 0 && !has_pending_scheduled_particle_injection()) {
             fmt::print("Stop: no electrons remaining in device.\n");
-            terminated_early = true;
             break;
         }
         if (m_list_particles.size() + m_admc_particles.size() >= m_simulation_options.m_max_number_particle) {
             fmt::print("Stop: hard particle limit reached.\n");
-            terminated_early = true;
             break;
         }
 
@@ -1517,7 +1211,9 @@ void self_consistent_device_mmmc_simulation_2d::run_self_consistent_transport_si
         probe_ramo_current_hole     = pbmc_currents.probe_hole + admc_probe_currents.second;
         probe_ramo_current          = probe_ramo_current_electron + probe_ramo_current_hole;
 
-        if (!common_options().m_frozen_field_mode && poisson_sample_count == poisson_frequency()) {
+        // A final partial batch can inject carriers. Include them in both history and the restart state.
+        const bool last_step = m_state.m_iteration + 1 == total_iterations;
+        if (poisson_sample_count > 0 && (poisson_sample_count == poisson_frequency() || last_step)) {
             finalize_poisson_batch(m_state.m_time_s + m_simulation_options.m_time_step);
         }
 
@@ -1564,9 +1260,8 @@ void self_consistent_device_mmmc_simulation_2d::run_self_consistent_transport_si
             net_contact_currents_A(),
             cumulative_injected_contact_charges_C(),
             cumulative_net_contact_charges_C());
-
-        if (m_state.m_iteration == 1 || m_state.m_iteration % 10 == 0) {
-            m_simulation_history.append_last_iter_to_csv(history_stream);
+        if (m_history_writer) {
+            publish_history(get_total_electron_weight(), get_total_hole_weight(), common_options().m_frozen_field_mode);
         }
 
         if (m_state.m_iteration == 1 ||
@@ -1585,21 +1280,10 @@ void self_consistent_device_mmmc_simulation_2d::run_self_consistent_transport_si
                        m_total_transfer_counters.admc_to_pbmc,
                        ramo_current);
             std::fflush(stdout);
-            history_stream.flush();
-            if (m_simulation_options.m_export_time_step) {
-                m_poisson_solver.add_solution_to_mesh_functions("PoissonSolution", true);
-                export_current_mmmc_snapshot();
-            }
         }
+        export_frame();
     }
-
-    if (!common_options().m_frozen_field_mode && !terminated_early && poisson_sample_count > 0) {
-        finalize_poisson_batch(m_state.m_time_s);
-    }
-    history_stream.close();
-    m_simulation_history.export_to_csv(history_filename);
-    m_poisson_solver.add_solution_to_mesh_functions("PoissonSolution", true);
-    export_current_mmmc_snapshot();
+    export_frame(true);
     fmt::print("\nEND 2D SELF-CONSISTENT MMMC SIMULATION\n");
 }
 
