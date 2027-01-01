@@ -783,6 +783,7 @@ int main(int argc, char** argv) try {
     TCLAP::ValueArg<double> LTubesRminArg("", "L-tube-rmin", "L-star tube inner radius", false, 0.0, "float");
     TCLAP::ValueArg<double> LTubesRmaxArg("", "L-tube-rmax", "L-star tube outer radius", false, 0.0, "float");
 
+    TCLAP::ValueArg<std::string> outDirArg("d", "outdir", "Output directory", false, "./bz_dir", "string");
     TCLAP::ValueArg<std::string> outArg("o", "outfile", "Output BZ mesh filename (.msh)", false, "bz.msh", "string");
     TCLAP::ValueArg<std::string> domainArg("",
                                            "bz-domain",
@@ -814,6 +815,7 @@ int main(int argc, char** argv) try {
     cmd.add(LTubesRminArg);
     cmd.add(LTubesRmaxArg);
 
+    cmd.add(outDirArg);
     cmd.add(outArg);
     cmd.add(domainArg);
     cmd.parse(argc, argv);
@@ -929,10 +931,15 @@ int main(int argc, char** argv) try {
         std::cout << "Volume ratio Output/IBZ = " << (volOutput / volIBZ) << "\n";
     }
 
-    const std::filesystem::path outMeshPath(outArg.getValue());
-    const std::filesystem::path outDir = outMeshPath.parent_path();
-    const std::string           stem   = outMeshPath.stem().string();
+    // const std::filesystem::path outMeshPath(outArg.getValue());
+    const std::filesystem::path outDir = outDirArg.getValue();
+    if (!outDir.empty() && !std::filesystem::exists(outDir)) {
+        std::filesystem::create_directories(outDir);
+    }
 
+    const std::filesystem::path outMeshPath = outDir.empty() ? std::filesystem::path(outArg.getValue())
+                                                              : outDir / std::filesystem::path(outArg.getValue());
+    const std::string           stem   = outMeshPath.stem().string();
     const std::filesystem::path kstarPath = outDir.empty()
                                                 ? std::filesystem::path(fmt::format("{}_kstar_ibz_to_bz.txt", stem))
                                                 : outDir / fmt::format("{}_kstar_ibz_to_bz.txt", stem);

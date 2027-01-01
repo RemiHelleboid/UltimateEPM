@@ -87,7 +87,7 @@ class BandStructure {
     SymmetryPoints            symmetryPoints;
     std::vector<unsigned int> symmetryPointsPositions;
     std::vector<std::string>  m_path;
-    unsigned int              m_nb_points;
+    unsigned int              m_nb_points = 0;
 
     epm_material m_material;
     unsigned int m_nb_bands;

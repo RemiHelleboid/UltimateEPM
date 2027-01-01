@@ -157,7 +157,7 @@ def plot_dos_sum_bands(
 
 def quick_sum_rule_check(e_eV: np.ndarray, g_eV_m3: np.ndarray,
                          Vcell_m3: float, g_s: int = 2) -> float:
-    integral = np.trapz(g_eV_m3, e_eV)                 # states/m^3
+    integral = np.trapezoid(g_eV_m3, x=e_eV)                 # states/m^3
     # print(f"Vcell = {Vcell_m3:.3e} m^3")
     print(f"integral ∫g(E)dE = {integral:.3e} states/m^3")
     target = g_s / Vcell_m3                            # states/m^3

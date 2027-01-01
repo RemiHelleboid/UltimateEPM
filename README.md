@@ -13,7 +13,7 @@ UltimateEPM is a C++ framework for computing semiconductor band structures with 
 |                             Silicon band structure                             |                       Hybrid Monte Carlo device simulation                       |
 | :----------------------------------------------------------------------------: | :------------------------------------------------------------------------------: |
 | ![Silicon band energies along a high-symmetry path](doc/img/band_structure_Si.png) | ![Particles in a device cross section, colored by energy in eV](doc/img/nmos_channel.png) |
-|                 Band energies along a path in reciprocal space                 |                  Carrier energies across a device in real space                  |
+|                 Band energies along a path in reciprocal space                 |                  Carrier energies across a nMOS transistor                  |
 
 ## How the calculations fit together
 

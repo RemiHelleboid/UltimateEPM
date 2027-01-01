@@ -221,7 +221,9 @@ directory = Path(__file__).resolve().parent if "__file__" in globals() else Path
 mesh = OpenDataFile(str(directory / "mesh" / "mesh.pvd"))
 particles = OpenDataFile(str(directory / "particles" / "particles.pvd"))
 view = GetActiveViewOrCreate("RenderView")
-Show(mesh, view).Representation = "Wireframe"
+display_mesh = Show(mesh, view)
+display_mesh.Representation = "Surface"
+ColorBy(display_mesh, ("POINTS", "PoissonSolution"))
 display = Show(particles, view)
 display.Representation = "Points"
 display.PointSize = 6

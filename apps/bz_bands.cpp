@@ -800,7 +800,7 @@ int main(int argc, char* argv[]) {
 
     std::filesystem::path in_path(mesh_filename);
     std::string           out_file_bands =
-        in_path.stem().replace_extension("").string() + "_" + my_bandstructure.path_band_filename();
+        in_path.stem().replace_extension("").string() + "_" + my_bandstructure.path_band_filename() + ".msh";
 
     if (arg_outfile.isSet()) {
         out_file_bands = arg_outfile.getValue();
