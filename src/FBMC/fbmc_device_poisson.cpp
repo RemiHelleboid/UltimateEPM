@@ -12,6 +12,11 @@
 namespace uepm::fbmc {
 
 void fbmc_poisson_config::validate() const {
+    device::validate_schedule(schedule, contact_voltages_V);
+    if (!std::isfinite(built_in_scale)) throw std::invalid_argument("Built-in voltage scale must be finite");
+    for (const auto& name : built_in_contacts) {
+        if (!contact_voltages_V.contains(name)) throw std::invalid_argument("Missing voltage for collecting contact " + name);
+    }
     if (frequency == 0 || contact_voltages_V.empty()) {
         throw std::invalid_argument("Self-consistent FBMC requires a positive simulation.poisson_frequency and contacts.voltages_V");
     }
@@ -34,6 +39,8 @@ struct fbmc_device_poisson::implementation {
     mesh::mesh& device_mesh;
     fbmc_poisson_config config;
     solver_variant solver;
+    device::ContactVoltages offsets;
+    std::size_t next_event = 0;
     fem::EigenVector previous_potential;
     double accumulated_duration = 0.0;
     std::size_t samples = 0;
@@ -69,6 +76,11 @@ struct fbmc_device_poisson::implementation {
             }
         }
 
+        for (const auto& [name, voltage] : config.contact_voltages_V) offsets[name] = 0;
+        for (const auto& name : config.built_in_contacts) {
+            offsets[name] = device::silicon_contact_offset(mesh, name, config.temperature_K, config.built_in_scale);
+        }
+        device::apply_schedule(config.schedule, next_event, 0, config.contact_voltages_V);
         std::visit([&](auto& system) {
             if (!config.ramo_electrode.empty()) {
                 assemble(*system, true);
@@ -84,7 +96,7 @@ struct fbmc_device_poisson::implementation {
         system.compute_stiffness_matrix();
         system.compute_second_member(0.0);
         for (const auto& [name, voltage] : config.contact_voltages_V) {
-            system.apply_dirichlet_condition(name, weighting ? double(name == config.ramo_electrode) : voltage);
+            system.apply_dirichlet_condition(name, weighting ? double(name == config.ramo_electrode) : voltage + offsets.at(name));
         }
         system.decompose_matrix();
     }
@@ -114,7 +126,7 @@ struct fbmc_device_poisson::implementation {
         std::visit([&](auto& system) {
             system->update_second_member();
             for (const auto& [name, voltage] : config.contact_voltages_V) {
-                system->apply_dirichlet_condition_second_member(name, voltage);
+                system->apply_dirichlet_condition_second_member(name, voltage + offsets.at(name));
             }
             system->solve_system();
             if (config.old_potential_fraction > 0.0 && previous_potential.size() > 0) {
@@ -146,8 +158,17 @@ void fbmc_device_poisson::accumulate_charge(std::span<const poisson_carrier_char
     for (const auto& charge : particles) m_impl->deposit(charge, duration);
 }
 
-void fbmc_device_poisson::update_if_due(bool final_step, const std::function<void(double)>& before_solve) {
-    if (m_impl->samples > 0 && (final_step || m_impl->samples >= m_impl->config.frequency)) {
+const device::ContactVoltages& fbmc_device_poisson::applied_voltages() const {
+    return m_impl->config.contact_voltages_V;
+}
+
+void fbmc_device_poisson::update_if_due(bool final_step, const std::function<void(double)>& before_solve, double time_s) {
+    if (!m_impl->samples) return;
+    auto& config = m_impl->config;
+    const bool changed = device::apply_schedule(config.schedule, m_impl->next_event, time_s, config.contact_voltages_V);
+    // Finish the partial charge window and avoid mixing across a bias step.
+    if (changed) m_impl->previous_potential.resize(0);
+    if (changed || final_step || m_impl->samples >= config.frequency) {
         if (before_solve) before_solve(m_impl->accumulated_duration);
         m_impl->update();
     }

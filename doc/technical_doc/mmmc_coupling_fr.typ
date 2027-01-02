@@ -111,10 +111,6 @@ mmmc:
 - `PBMC` : PBMC dedans, ADMC dehors ;
 - `ADMC` : ADMC dedans, PBMC dehors.
 
-La syntaxe historique `mmmc.pbmc_bbox_um` reste disponible. Elle signifie
-toujours PBMC à l'intérieur et ne peut pas être combinée avec
-`box_method: ADMC`.
-
 == Buffer probabiliste
 
 Un buffer extérieur de largeur $W$ est défini par
@@ -314,8 +310,8 @@ $a=0.001005$ à $Delta t=10^(-16)$ s.
 En mode gelé,
 
 ```yaml
-simulation:
-  frozen_field_mode: true
+poisson:
+  enabled: false
 ```
 
 le champ est actuellement fixé à zéro et Poisson n'est pas réévalué pendant le
@@ -391,7 +387,7 @@ le run. Une surveillance runtime serait souhaitable.
 
 = Diagnostics d'interface
 
-Chaque run MMMC écrit `interface_diagnostics.csv`. Les principales colonnes
+Chaque run MMMC écrit `diagnostics/interface_transfers.csv`. Les principales colonnes
 sont :
 
 #table(

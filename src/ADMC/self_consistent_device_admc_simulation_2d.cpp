@@ -22,78 +22,8 @@
 #include "unit_conversion.hpp"
 
 namespace uepm::ADMC {
-namespace {
-
-double silicon_band_gap_varshni_eV(double temperature_K) {
-    constexpr double eg_0_eV  = 1.17;
-    constexpr double alpha_eV = 4.73e-4;
-    constexpr double beta_K   = 636.0;
-    return eg_0_eV - alpha_eV * temperature_K * temperature_K / (temperature_K + beta_K);
-}
-
-struct contact_doping_summary {
-    double donor_cm_3    = 0.0;
-    double acceptor_cm_3 = 0.0;
-};
-
-contact_doping_summary summarize_contact_doping(const std::vector<std::shared_ptr<mesh::element>>& contact_elements) {
-    double donor_integral    = 0.0;
-    double acceptor_integral = 0.0;
-    double measure_integral  = 0.0;
-
-    for (const auto& element : contact_elements) {
-        if (!element) {
-            continue;
-        }
-        const double measure = std::abs(element->get_measure());
-        if (measure <= 0.0) {
-            continue;
-        }
-        const auto barycenter = element->get_barycenter();
-        measure_integral += measure;
-        donor_integral += measure * element->interpolate_scalar_at_location("DonorConcentration", barycenter);
-        acceptor_integral += measure * element->interpolate_scalar_at_location("AcceptorConcentration", barycenter);
-    }
-
-    if (measure_integral <= 0.0) {
-        throw std::runtime_error("Cannot estimate built-in potential from an empty contact element set.");
-    }
-
-    return {.donor_cm_3 = donor_integral / measure_integral, .acceptor_cm_3 = acceptor_integral / measure_integral};
-}
-
-double contact_equilibrium_voltage_offset_V(const contact_doping_summary& summary, double temperature_K) {
-    const double donor_excess                 = summary.donor_cm_3 - summary.acceptor_cm_3;
-    const double acceptor_excess              = summary.acceptor_cm_3 - summary.donor_cm_3;
-    const double thermal_voltage              = uepm::constants::k_B * temperature_K / uepm::constants::q_e;
-    const double intrinsic_concentration_cm_3 = silicon_intrinsic_concentration_admc_cm_3(temperature_K);
-
-    if (donor_excess > 0.0) {
-        return thermal_voltage * std::log(donor_excess / intrinsic_concentration_cm_3);
-    }
-    if (acceptor_excess > 0.0) {
-        return -thermal_voltage * std::log(acceptor_excess / intrinsic_concentration_cm_3);
-    }
-    return 0.0;
-}
-
-}  // namespace
-
 double silicon_intrinsic_concentration_admc_cm_3(double temperature_K) {
-    if (!std::isfinite(temperature_K) || temperature_K <= 0.0) {
-        throw std::invalid_argument("Intrinsic concentration temperature must be positive and finite.");
-    }
-
-    constexpr double reference_temperature_K      = 300.0;
-    constexpr double reference_concentration_cm_3 = 1.0e10;
-    const double     reference_band_gap_eV        = silicon_band_gap_varshni_eV(reference_temperature_K);
-    const double     band_gap_eV                  = silicon_band_gap_varshni_eV(temperature_K);
-    const double     effective_density_ratio      = std::pow(temperature_K / reference_temperature_K, 1.5);
-    const double     band_gap_boltzmann_correction =
-        std::exp(reference_band_gap_eV / (2.0 * uepm::constants::k_b_eV * reference_temperature_K) -
-                 band_gap_eV / (2.0 * uepm::constants::k_b_eV * temperature_K));
-
-    return reference_concentration_cm_3 * effective_density_ratio * band_gap_boltzmann_correction;
+    return device::silicon_intrinsic_concentration_cm_3(temperature_K);
 }
 
 void options_self_consistent_device_ADMC_common::validate() const {
@@ -117,28 +47,7 @@ void options_self_consistent_device_ADMC_common::validate() const {
     if (m_frozen_field_mode && !m_contact_voltage_schedule.empty()) {
         throw std::invalid_argument("ADMC frozen field mode is incompatible with scheduled contact voltages.");
     }
-    double previous_event_time_s = -std::numeric_limits<double>::infinity();
-    for (const auto& event : m_contact_voltage_schedule) {
-        if (!std::isfinite(event.m_time_s) || event.m_time_s < 0.0) {
-            throw std::invalid_argument("ADMC scheduled contact-voltage event time must be finite and non-negative.");
-        }
-        if (event.m_time_s < previous_event_time_s) {
-            throw std::invalid_argument("ADMC scheduled contact-voltage events must be sorted by time.");
-        }
-        if (event.m_contact_voltages_V.empty()) {
-            throw std::invalid_argument("ADMC scheduled contact-voltage events must set at least one contact voltage.");
-        }
-        for (const auto& [contact_name, voltage_V] : event.m_contact_voltages_V) {
-            if (!m_contact_voltages_V.contains(contact_name)) {
-                throw std::invalid_argument("ADMC scheduled contact-voltage event references unknown contact '" +
-                                            contact_name + "'.");
-            }
-            if (!std::isfinite(voltage_V)) {
-                throw std::invalid_argument("ADMC scheduled contact-voltage event value must be finite.");
-            }
-        }
-        previous_event_time_s = event.m_time_s;
-    }
+    device::validate_schedule(m_contact_voltage_schedule, m_contact_voltages_V);
     if (!std::isfinite(m_built_in_contact_voltage_scale)) {
         throw std::invalid_argument("ADMC built-in contact voltage scale must be finite.");
     }
@@ -215,42 +124,17 @@ double self_consistent_device_admc_simulation_2d::contact_voltage_for_poisson(co
 }
 
 bool self_consistent_device_admc_simulation_2d::apply_scheduled_contact_voltage_events(double time_s) {
-    bool changed = false;
-    while (m_next_contact_voltage_event_index < m_self_consistent_options.m_common.m_contact_voltage_schedule.size()) {
-        const auto& event =
-            m_self_consistent_options.m_common.m_contact_voltage_schedule[m_next_contact_voltage_event_index];
-        if (event.m_time_s > time_s) {
-            break;
-        }
-        for (const auto& [contact_name, voltage_V] : event.m_contact_voltages_V) {
-            m_self_consistent_options.m_common.m_contact_voltages_V[contact_name] = voltage_V;
-            fmt::print("\nADMC scheduled contact voltage at {:.6e} s: {} = {:.6e} V\n",
-                       event.m_time_s,
-                       contact_name,
-                       voltage_V);
-        }
-        ++m_next_contact_voltage_event_index;
-        changed = true;
-    }
-    return changed;
+    return device::apply_schedule(m_self_consistent_options.m_common.m_contact_voltage_schedule,
+                                  m_next_contact_voltage_event_index, time_s,
+                                  m_self_consistent_options.m_common.m_contact_voltages_V);
 }
 
 void self_consistent_device_admc_simulation_2d::update_built_in_contact_voltage_offset(
-    const std::string&                                 contact_name,
-    const std::vector<std::shared_ptr<mesh::element>>& contact_elements) {
-    m_built_in_contact_voltage_offsets_V[contact_name] = 0.0;
-    if (!m_self_consistent_options.m_common.m_enable_built_in_potential) {
-        return;
+    const std::string& contact_name) {
+    if (m_self_consistent_options.m_common.m_enable_built_in_potential) {
+        m_built_in_contact_voltage_offsets_V[contact_name] = device::silicon_contact_offset(
+            *m_device.get_p_mesh(), contact_name, m_options.m_lattice_temperature_K, m_self_consistent_options.m_common.m_built_in_contact_voltage_scale);
     }
-    const auto   doping   = summarize_contact_doping(contact_elements);
-    const double offset_V = m_self_consistent_options.m_common.m_built_in_contact_voltage_scale *
-                            contact_equilibrium_voltage_offset_V(doping, m_options.m_lattice_temperature_K);
-    m_built_in_contact_voltage_offsets_V[contact_name] = offset_V;
-    fmt::print("ADMC built-in contact '{}': Nd={:.6e} cm^-3, Na={:.6e} cm^-3, offset={:.6e} V\n",
-               contact_name,
-               doping.donor_cm_3,
-               doping.acceptor_cm_3,
-               offset_V);
 }
 
 void self_consistent_device_admc_simulation_2d::initialize_contact_elements() {
@@ -271,8 +155,7 @@ void self_consistent_device_admc_simulation_2d::initialize_contact_elements() {
         }
         const auto element_indices =
             m_device.get_p_mesh()->get_idx_bulk_elements_adjacent_to_contact_region(contact_name);
-        std::vector<std::shared_ptr<mesh::element>> contact_elements;
-        contact_elements.reserve(element_indices.size());
+        bool has_contact_cells = false;
 
         for (const auto element_index : element_indices) {
             if (element_index >= list_bulk_elements.size()) {
@@ -282,7 +165,7 @@ void self_consistent_device_admc_simulation_2d::initialize_contact_elements() {
             if (!is_transport_material_element(*element)) {
                 continue;
             }
-            contact_elements.push_back(element);
+            has_contact_cells = true;
             m_list_element_contact.push_back(element_index);
             m_list_element_contact_ptr.push_back(element);
             m_list_element_contact_owner_index.push_back(contact_index);
@@ -290,8 +173,8 @@ void self_consistent_device_admc_simulation_2d::initialize_contact_elements() {
                 scale_integrated_2d_doping_to_carriers(element->integrate_scalar("DopingConcentration")));
         }
 
-        if (!contact_elements.empty()) {
-            update_built_in_contact_voltage_offset(contact_name, contact_elements);
+        if (has_contact_cells) {
+            update_built_in_contact_voltage_offset(contact_name);
         }
     }
 }
@@ -680,12 +563,6 @@ void self_consistent_device_admc_simulation_2d::run_self_consistent_transport_si
         if (m_self_consistent_options.m_common.m_frozen_field_mode) {
             return;
         }
-        if (poisson_sample_count == 0) {
-            // A voltage event immediately following a completed batch still
-            // needs a field update before the next transport step.
-            update_self_consistent_potential(false);
-            return;
-        }
 
         const double sample_count = static_cast<double>(poisson_sample_count);
         ramo_current_electron     = accumulator_ramo_current_electron / sample_count;
@@ -732,13 +609,6 @@ void self_consistent_device_admc_simulation_2d::run_self_consistent_transport_si
             break;
         }
 
-        // Apply voltage events at transport-step resolution. Finalize a
-        // partial sampling window using its actual sample count so the next
-        // particle step sees the updated electrostatic field.
-        if (apply_scheduled_contact_voltage_events(m_state.m_time_s)) {
-            finalize_poisson_batch();
-        }
-
         advance_particles_one_time_step();
         if (!m_self_consistent_options.m_common.m_frozen_field_mode) {
             add_particle_charges_to_elements();
@@ -755,8 +625,10 @@ void self_consistent_device_admc_simulation_2d::run_self_consistent_transport_si
             accumulator_ramo_current_hole += hole_current;
         }
 
+        const bool changed = apply_scheduled_contact_voltage_events(m_state.m_time_s);
+        if (changed) m_previous_poisson_solution.resize(0);
         const bool should_update_poisson =
-            !m_self_consistent_options.m_common.m_frozen_field_mode && poisson_sample_count == poisson_frequency;
+            !m_self_consistent_options.m_common.m_frozen_field_mode && (changed || poisson_sample_count == poisson_frequency);
         if (should_update_poisson) {
             finalize_poisson_batch();
         }

@@ -157,18 +157,11 @@ void export_as_vtk(const mesh::mesh& mesh, const std::string& filename) {
 }
 
 void export_as_vtu(const mesh::mesh& mesh, const std::string& filename) {
-    export_as_vtu(mesh, filename, {});
+    export_as_vtu(mesh, filename, false, {});
 }
 
-void export_as_vtu(const mesh::mesh&                        mesh,
-                   const std::string&                       filename,
-                   std::span<const device_cell_diagnostics> diagnostics,
-                   bool                                     binary,
-                   bool                                     averages) {
+void export_as_vtu(const mesh::mesh& mesh, const std::string& filename, bool binary, const VtuFields& write_fields) {
     const auto list_bulk_elements = mesh.get_list_bulk_element();
-    if (!diagnostics.empty() && diagnostics.size() != list_bulk_elements.size()) {
-        throw std::invalid_argument("VTU diagnostics must match the number of mesh cells");
-    }
     const auto& vertices = mesh.get_list_vertices();
     const auto  cells    = list_bulk_elements.size();
     const auto  width    = get_number_vertices_per_elements(mesh.get_dimension());
@@ -195,6 +188,10 @@ void export_as_vtu(const mesh::mesh&                        mesh,
     out.array<std::uint8_t>("types", cells, [&](auto) { return width == 3 ? VTK_TRIANGLE : VTK_TETRA; });
     xml << "</Cells>\n";
     const auto fields = [&](auto location, std::size_t count, auto at) {
+        if (write_fields) {
+            write_fields(out, location);
+            return;
+        }
         for (const auto& field : mesh.get_list_scalar_functions()) {
             if (field->get_location_type() != location) {
                 continue;
@@ -214,23 +211,6 @@ void export_as_vtu(const mesh::mesh&                        mesh,
     fields(mesh::DataLocationType::vertex, vertices.size(), [&](auto i) -> const auto& { return vertices[i]; });
     xml << "</PointData>\n<CellData>\n";
     fields(mesh::DataLocationType::cell, cells, [&](auto i) -> const auto& { return *list_bulk_elements[i]; });
-    if (!diagnostics.empty()) {
-        auto field = [&](const char* name, auto member, int n = 1) {
-            out.array(name, cells, [&](auto i) { return diagnostics[i].*member; }, n);
-        };
-        using D = device_cell_diagnostics;
-        field("electric_field_V_per_m", &D::electric_field_V_per_m, 3);
-        if (averages) {
-            field("particle_local_count", &D::count);
-            field("particle_local_total_weight", &D::weight);
-            field("particle_local_average_energy_eV", &D::average_energy_eV);
-            field("particle_local_average_speed_m_per_s", &D::average_speed_m_per_s);
-            field("particle_local_current_density_A_per_m2", &D::current_density_A_per_m2, 3);
-            field("particle_local_average_mobility_m2_per_V_s", &D::mobility);
-            field("particle_local_average_diffusion_m2_per_s", &D::diffusion);
-            field("particle_local_average_electric_field_norm_V_per_m", &D::mean_field);
-        }
-    }
     xml << "</CellData>\n";
     out.finish();
 }

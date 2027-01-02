@@ -54,7 +54,7 @@ YAML::Node common_defaults() {
     config["current_probe"]["y_max_um"]                  = 0.0;
     config["current_probe"]["z_min_um"]                  = 0.0;
     config["current_probe"]["z_max_um"]                  = 0.0;
-    config["output"]["visualization"] = YAML::Load("{enabled: true, frequency: 1000, format: ascii, x_cut: false}");
+    config["output"]["visualization"] = YAML::Load("{enabled: true, frequency: 1000, format: binary, preset: standard, particles: {enabled: true}, x_cut: false}");
     config["output"]["history"]       = YAML::Load("{enabled: true, frequency: 1, flush_frequency: 100}");
     config["output"]["contact_current_window_s"]             = 0.0;
     config["output"]["trajectories"]["enabled"]              = false;
@@ -170,9 +170,11 @@ contacts:
   voltages_V: {anode: 0.0, cathode: 0.0}
   ramo_electrode: ""
   apply_built_in_potential: false
+  built_in_voltage_scale: 1.0
   collecting:
     anode: true
     cathode: true
+contact_voltage_schedule: {enabled: false, events: []}
 current_probe:
   enabled: false
   x_min_um: 0.0
@@ -204,7 +206,7 @@ scheduled_injection:
   type: electron
   weight: 1.0
 output:
-  visualization: {enabled: true, frequency: 1000, format: ascii, x_cut: false}
+  visualization: {enabled: true, frequency: 1000, format: binary, preset: standard, particles: {enabled: true}, x_cut: false}
   history: {enabled: true, frequency: 1, flush_frequency: 100}
   trajectories: {enabled: false}
   contact_current_window_s: 1.0e-13

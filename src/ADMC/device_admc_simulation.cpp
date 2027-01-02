@@ -1,3 +1,4 @@
+#include "ramo_current.hpp"
 /**
  * @file device_admc_simulation.cpp
  * @brief Device-level ADMC drift-diffusion particle simulation.
@@ -592,16 +593,12 @@ std::pair<double, double> device_admc_simulation::compute_ramo_current(bool rest
             position_um.to_2d_inplace();
         }
         if (restrict_to_probe) {
-            const bool inside_probe = (m_dimension == 2) ? m_options.m_current_probe.m_box_um.is_inside_2d(position_um)
-                                                         : m_options.m_current_probe.m_box_um.is_inside(position_um);
-            if (!inside_probe) {
-                continue;
-            }
+            if (!device::inside_probe(m_options.m_current_probe.m_box_um, position_um, m_dimension)) continue;
         }
         const vector3 weighting_field = get_RamoUnitaryElectricField_at_position(position_um);
-        const double  current_A       = particle.weight * carrier_charge_sign(particle.particle.type()) *
-                                 uepm::constants::q_e *
-                                 particle.particle.state().total_velocity_m_per_s.dot(weighting_field);
+        const double current_A = device::ramo_current_A(
+            particle.weight * carrier_charge_sign(particle.particle.type()) * constants::q_e,
+            particle.particle.state().total_velocity_m_per_s, weighting_field);
         if (particle.particle.type() == carrier_type::electron) {
             electron_current_A += current_A;
         } else {

@@ -8,9 +8,8 @@ set -euo pipefail
 # Set DEVICE_TRANSPORT=hbmc to use the hybrid runner.
 example_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 project_dir=$(cd -- "$example_dir/../../../.." && pwd)
-apps_dir=$(cd -- "${UEPM_APPS_DIR:-$project_dir/build/apps}" && pwd)
+source "$example_dir/../../../apps.sh"
 run_dir=${1:-"$project_dir/build/pn_reverse_fbmc"}
-threads=${NTHREADS:-8}
 transport=${DEVICE_TRANSPORT:-fbmc}
 case "$transport" in
   fbmc|hbmc) ;;
@@ -50,23 +49,6 @@ python3 "$project_dir/python/PBMC/pn_generator.py" pn_2d.msh \
   --n-level 1e17 --p-level 1e17 \
   --contact-doping-length 0.015 --contact-doping-level 1e17 --no-plot
 
-if [[ -z "$bz_input" ]]; then
-  "$apps_dir/bz_mesh.epm" --mode conduction --level 0 --mesh 0.1 \
-    --bz-domain full --nogui -o bz_geometry.msh
-  "$apps_dir/bz_bands.epm" -f bz_geometry.msh -m Si -c 2 -v 2 -n 10 \
-    --bz-domain full -j "$threads" -w -o bz_bands.msh
-fi
+bash "$example_dir/../../prepare_full_band.sh" "$bz_input"
 
-for carrier in electron hole; do
-  if [[ "$carrier" == electron ]]; then
-    bands=(-c 2 -v 0)
-  else
-    bands=(-c 0 -v 2)
-  fi
-  "$apps_dir/scattering_elph_fbmc.epm" -f "$bz_mesh" -m Si --carrier "$carrier" \
-    "${bands[@]}" --phonon-params fischetti --bz-domain full \
-    -T 300 -E 0.5 -j "$threads" -w --rates-only --skip-mesh-vtk \
-    --export-rates --rates-out "${carrier}_rates.csv"
-done
-
-"$apps_dir/device_${transport}.epm" --config pn_reverse.yaml
+"device_${transport}.epm" --config pn_reverse.yaml

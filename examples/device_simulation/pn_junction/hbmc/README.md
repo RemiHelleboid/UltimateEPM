@@ -73,7 +73,7 @@ The generated `pn_reverse.yaml` contains the contact voltages and hybrid
 region. Check `results/observables/history.csv` for particle counts and the cumulative
 model timings, particle-operation counts, and normalized compute time per
 particle operation for PBMC and FBMC, and
-`results/band_transfers.csv` for interface crossings. Open
+`results/diagnostics/band_transfers.csv` for interface crossings. Open
 `results/visualization/mesh/mesh.pvd` and `results/visualization/particles/particles.pvd` in ParaView.
 
 HBMC also accepts the shared FBMC injection configuration. A one-shot

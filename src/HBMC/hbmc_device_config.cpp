@@ -15,11 +15,10 @@ bool hbmc_region::contains(const mesh::vector3& p) const {
 void hbmc_device_config::validate() const {
     const auto& options = device.m_options;
     options.validate();
-    if (device.m_material_symbol != "Si" || options.m_impurity_scattering_rate_s_1 != 0.0 ||
-        options.m_enable_ramo_current || options.m_current_probe.m_enabled) {
+    if (device.m_material_symbol != "Si" || options.m_impurity_scattering_rate_s_1 != 0.0) {
         throw std::invalid_argument(
             "HBMC supports silicon phonon transport with collecting contacts and optional Poisson. "
-            "Impurity scattering and current probes are unsupported.");
+            "Impurity scattering is unsupported.");
     }
     if (device.m_electron_rates_file.empty()) {
         throw std::invalid_argument("HBMC requires fbmc.electron_rates");

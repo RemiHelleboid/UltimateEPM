@@ -13,6 +13,11 @@ fbmc:
   phonon_parameters: fischetti
   use_constant_field: false
 
+# MMMC and HBMC use the same central transport strip.
+mmmc:
+  box_method: PBMC
+  transport_bbox_um: {x_min: 0.06, x_max: 0.19, y_min: 0.0, y_max: 0.08}
+
 hbmc:
   # In hybrid runs, use full bands in the strip spanning the junction.
   fbmc_region: {x_min_um: 0.06, x_max_um: 0.19, y_min_um: 0.0, y_max_um: 0.08}

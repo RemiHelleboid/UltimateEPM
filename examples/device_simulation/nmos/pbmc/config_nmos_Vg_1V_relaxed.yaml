@@ -2,6 +2,7 @@
 # Add a device.msh file in this directory with contact regions named
 # "source", "drain", "body", and "gate".
 
+schema_version: 1
 input:
   device_mesh: nmos.msh
   material_root: ""

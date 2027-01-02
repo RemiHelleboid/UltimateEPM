@@ -282,7 +282,7 @@ device_io::RunResult run_fbmc_device(const fbmc_device_run_config& input_config,
             }
         }
         if (!config.m_frozen_field_mode) {
-            for (const auto& [name, voltage] : config.m_poisson.contact_voltages_V) row.contacts[name].voltage_V = voltage;
+            for (const auto& [name, voltage] : simulation.applied_voltages()) row.contacts[name].voltage_V = voltage;
         }
         for (std::size_t i = 0; i < contacts.size(); ++i) {
             row.contacts[contacts[i].get_contact_name()].charge = device_io::ContactCharge{

@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "device_particles.hpp"
+#include "device_trajectories.hpp"
 
 namespace {
 using namespace uepm::device_io;
@@ -89,5 +90,41 @@ TEST_CASE("invalid particle files are rejected and interrupted writes preserve t
         std::ofstream(path, std::ios::app) << "1,3,hole,1,1e-14\n";
         CHECK_THROWS_AS(count(), std::invalid_argument);
     }
+}
+TEST_CASE("trajectories retain within-step events and sample each active particle once") {
+    const std::filesystem::path directory = "test_device_trajectories";
+    TrajectoryWriter writer(directory);
+    ParticleState row{42, false, 1, 0, {}, {}};
+    row.model = Transport::PBMC;
+    auto sample = [&](ParticleSink& sink) { sink.write(row, nullptr); };
+    writer.sample(0, 0, sample);
+    writer.inject(99, Transport::ADMC);
+    writer.transfer(99, Transport::ADMC, Transport::PBMC);
+    writer.collect(99, Transport::PBMC);
+    writer.scatter(42, Transport::PBMC, false);
+    writer.transfer(42, Transport::PBMC, Transport::FBMC);
+    writer.scatter(42, Transport::FBMC, true);
+    row.time_s = 1;
+    row.model = Transport::FBMC;
+    writer.sample(1, 1, sample);
+    writer.sample(1, 1, sample);
+    writer.finish();
+    CHECK(writer.rows() == 2);
+    CHECK(writer.events() == 7);
+
+    std::ifstream events(directory / "events.csv");
+    std::string line;
+    for (auto expected : {"step,time_s,particle_id,event,from_model,to_model",
+                          "0,0,42,initial,,PBMC",
+                          "1,1,99,injection,,ADMC",
+                          "1,1,99,transfer,ADMC,PBMC",
+                          "1,1,99,collection,PBMC,",
+                          "1,1,42,scattering,PBMC,PBMC",
+                          "1,1,42,transfer,PBMC,FBMC",
+                          "1,1,42,impact_ionization,FBMC,FBMC"}) {
+        REQUIRE(std::getline(events, line).good());
+        CHECK(line == expected);
+    }
+    CHECK_FALSE(std::getline(events, line).good());
 }
 }  // namespace

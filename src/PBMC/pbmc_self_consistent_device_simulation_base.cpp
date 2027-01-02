@@ -62,28 +62,7 @@ void options_self_consistent_device_pbmc_common::validate() const {
         throw std::invalid_argument("Ramo electrode '" + m_ramo_electrode +
                                     "' is not present in the contact voltage map.");
     }
-    double previous_event_time_s = -std::numeric_limits<double>::infinity();
-    for (const auto& event : m_contact_voltage_schedule) {
-        if (!std::isfinite(event.m_time_s) || event.m_time_s < 0.0) {
-            throw std::invalid_argument("Scheduled contact-voltage event time must be finite and non-negative.");
-        }
-        if (event.m_time_s < previous_event_time_s) {
-            throw std::invalid_argument("Scheduled contact-voltage events must be sorted by time.");
-        }
-        if (event.m_contact_voltages_V.empty()) {
-            throw std::invalid_argument("Scheduled contact-voltage events must set at least one contact voltage.");
-        }
-        for (const auto& [contact_name, voltage_V] : event.m_contact_voltages_V) {
-            if (!m_contact_voltages_V.contains(contact_name)) {
-                throw std::invalid_argument("Scheduled contact-voltage event references unknown contact '" +
-                                            contact_name + "'.");
-            }
-            if (!std::isfinite(voltage_V)) {
-                throw std::invalid_argument("Scheduled contact-voltage event value must be finite.");
-            }
-        }
-        previous_event_time_s = event.m_time_s;
-    }
+    device::validate_schedule(m_contact_voltage_schedule, m_contact_voltages_V);
     if (m_passive_quench_circuit.m_enabled && !m_contact_voltages_V.contains(m_quench_biased_contact)) {
         throw std::invalid_argument("Quench biased contact '" + m_quench_biased_contact +
                                     "' is not present in the contact voltage map.");
@@ -167,101 +146,16 @@ void self_consistent_device_pbmc_simulation_base::validate_common_self_consisten
     m_common_options.validate();
 }
 
-namespace {
-
-double silicon_band_gap_varshni_eV(double temperature_K) {
-    constexpr double eg_0_eV  = 1.17;
-    constexpr double alpha_eV = 4.73e-4;
-    constexpr double beta_K   = 636.0;
-    return eg_0_eV - alpha_eV * temperature_K * temperature_K / (temperature_K + beta_K);
-}
-
-struct contact_doping_summary {
-    double donor_cm_3    = 0.0;
-    double acceptor_cm_3 = 0.0;
-};
-
-contact_doping_summary summarize_contact_doping(const std::vector<std::shared_ptr<mesh::element>>& contact_elements) {
-    double donor_integral    = 0.0;
-    double acceptor_integral = 0.0;
-    double measure_integral  = 0.0;
-
-    for (const auto& element : contact_elements) {
-        if (!element) {
-            continue;
-        }
-        const double measure = std::abs(element->get_measure());
-        if (measure <= 0.0) {
-            continue;
-        }
-        const auto barycenter = element->get_barycenter();
-        measure_integral += measure;
-        donor_integral += measure * element->interpolate_scalar_at_location("DonorConcentration", barycenter);
-        acceptor_integral += measure * element->interpolate_scalar_at_location("AcceptorConcentration", barycenter);
-    }
-
-    if (measure_integral <= 0.0) {
-        throw std::runtime_error("Cannot estimate built-in potential from an empty contact element set.");
-    }
-
-    return {.donor_cm_3 = donor_integral / measure_integral, .acceptor_cm_3 = acceptor_integral / measure_integral};
-}
-
-double contact_equilibrium_voltage_offset_V(const contact_doping_summary& summary, double temperature_K) {
-    const double donor_excess                 = summary.donor_cm_3 - summary.acceptor_cm_3;
-    const double acceptor_excess              = summary.acceptor_cm_3 - summary.donor_cm_3;
-    const double thermal_voltage              = uepm::constants::k_B * temperature_K / uepm::constants::q_e;
-    const double intrinsic_concentration_cm_3 = silicon_intrinsic_concentration_cm_3(temperature_K);
-
-    if (donor_excess > 0.0) {
-        return thermal_voltage * std::log(donor_excess / intrinsic_concentration_cm_3);
-    }
-    if (acceptor_excess > 0.0) {
-        return -thermal_voltage * std::log(acceptor_excess / intrinsic_concentration_cm_3);
-    }
-    return 0.0;
-}
-
-}  // namespace
-
 double silicon_intrinsic_concentration_cm_3(double temperature_K) {
-    if (!std::isfinite(temperature_K) || temperature_K <= 0.0) {
-        throw std::invalid_argument("Intrinsic concentration temperature must be positive and finite.");
-    }
-
-    constexpr double reference_temperature_K      = 300.0;
-    constexpr double reference_concentration_cm_3 = 1.0e10;
-    const double     reference_band_gap_eV        = silicon_band_gap_varshni_eV(reference_temperature_K);
-    const double     band_gap_eV                  = silicon_band_gap_varshni_eV(temperature_K);
-    const double     effective_density_ratio      = std::pow(temperature_K / reference_temperature_K, 1.5);
-    const double     band_gap_boltzmann_correction =
-        std::exp(reference_band_gap_eV / (2.0 * uepm::constants::k_b_eV * reference_temperature_K) -
-                 band_gap_eV / (2.0 * uepm::constants::k_b_eV * temperature_K));
-
-    return reference_concentration_cm_3 * effective_density_ratio * band_gap_boltzmann_correction;
+    return device::silicon_intrinsic_concentration_cm_3(temperature_K);
 }
 
 void self_consistent_device_pbmc_simulation_base::update_built_in_contact_voltage_offset(
-    const std::string&                                 contact_name,
-    const std::vector<std::shared_ptr<mesh::element>>& contact_elements) {
-    m_built_in_contact_voltage_offsets_V[contact_name] = 0.0;
-    if (!m_common_options.m_enable_built_in_potential) {
-        return;
+    const std::string& contact_name) {
+    if (m_common_options.m_enable_built_in_potential) {
+        m_built_in_contact_voltage_offsets_V[contact_name] = device::silicon_contact_offset(
+            *m_device.get_p_mesh(), contact_name, m_simulation_options.m_lattice_temperature, m_common_options.m_built_in_contact_voltage_scale);
     }
-
-    const auto   doping = summarize_contact_doping(contact_elements);
-    const double intrinsic_concentration_cm_3 =
-        silicon_intrinsic_concentration_cm_3(m_simulation_options.m_lattice_temperature);
-    const double offset_V = m_common_options.m_built_in_contact_voltage_scale *
-                            contact_equilibrium_voltage_offset_V(doping, m_simulation_options.m_lattice_temperature);
-    m_built_in_contact_voltage_offsets_V[contact_name] = offset_V;
-
-    fmt::print("Built-in contact '{}': Nd={:.6e} cm^-3, Na={:.6e} cm^-3, ni(T)={:.6e} cm^-3, offset={:.6e} V\n",
-               contact_name,
-               doping.donor_cm_3,
-               doping.acceptor_cm_3,
-               intrinsic_concentration_cm_3,
-               offset_V);
 }
 
 bool self_consistent_device_pbmc_simulation_base::is_transport_material_element(mesh::element& element) {
@@ -307,23 +201,9 @@ double self_consistent_device_pbmc_simulation_base::contact_voltage_for_poisson(
 }
 
 bool self_consistent_device_pbmc_simulation_base::apply_scheduled_contact_voltage_events(double time_s) {
-    bool changed = false;
-    while (m_next_contact_voltage_event_index < m_common_options.m_contact_voltage_schedule.size()) {
-        const auto& event = m_common_options.m_contact_voltage_schedule[m_next_contact_voltage_event_index];
-        if (event.m_time_s > time_s) {
-            break;
-        }
-        for (const auto& [contact_name, voltage_V] : event.m_contact_voltages_V) {
-            m_common_options.m_contact_voltages_V[contact_name] = voltage_V;
-            fmt::print("\n Scheduled contact voltage at {:.6e} s: {} = {:.6e} V\n",
-                       event.m_time_s,
-                       contact_name,
-                       voltage_V);
-        }
-        ++m_next_contact_voltage_event_index;
-        changed = true;
-    }
-    return changed;
+    return device::apply_schedule(m_common_options.m_contact_voltage_schedule,
+                                  m_next_contact_voltage_event_index, time_s,
+                                  m_common_options.m_contact_voltages_V);
 }
 
 double self_consistent_device_pbmc_simulation_base::ramo_electrode_voltage_for_history() const {

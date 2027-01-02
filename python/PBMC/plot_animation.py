@@ -66,7 +66,7 @@ def parse_arguments() -> argparse.Namespace:
     )
     parser.add_argument(
         "--field",
-        default="PoissonSolution",
+        default="potential_V",
         help="Mesh point-data field to display.",
     )
     parser.add_argument(

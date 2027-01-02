@@ -19,6 +19,14 @@ class contact_flow_harness : public uepm::ADMC::device_admc_simulation {
  public:
     using device_admc_simulation::device_admc_simulation;
 
+    void seed_ramo_particle(uepm::ADMC::carrier_type type, double x_um, double weight) {
+        m_state.m_use_constant_RamoUnitaryElectricField = true;
+        m_state.m_RamoUnitaryElectricField_Vm_per_cm = {2, 0, 0};
+        uepm::ADMC::admc_particle particle(m_particles.size(), type, {x_um * 1e-6, 0, 0});
+        particle.state().total_velocity_m_per_s = {5e4, 0, 0};
+        m_particles.push_back({.particle = particle, .weight = weight});
+    }
+
     void begin_step(double dt_s) { reset_step_contact_flow(dt_s); }
 
     void collect(const uepm::ADMC::device_admc_particle& particle, std::size_t contact_index) {
@@ -46,6 +54,25 @@ class contact_flow_harness : public uepm::ADMC::device_admc_simulation {
         remove_collected_particles();
     }
 };
+
+TEST_CASE("ADMC Ramo probe converts the mesh weighting field from per cm to per metre") {
+    uepm::mesh::mesh mesh;
+    mesh.set_dimension(2);
+    uepm::device::device device{&mesh};
+    uepm::ADMC::options_device_ADMC options;
+    options.m_current_probe.m_enabled = true;
+    options.m_current_probe.m_box_um = uepm::mesh::bbox({0, -1, 0}, {1, 1, 0});
+    contact_flow_harness simulation{device, options, 7};
+    simulation.seed_ramo_particle(uepm::ADMC::carrier_type::electron, 0.5, 2);
+    simulation.seed_ramo_particle(uepm::ADMC::carrier_type::hole, 1.5, 3);
+    const auto full = simulation.compute_ramo_current();
+    const auto probe = simulation.compute_probe_ramo_current();
+    const double unit = uepm::constants::q_e * 5e4 * 200;
+    CHECK(full.first / unit == doctest::Approx(-2));
+    CHECK(full.second / unit == doctest::Approx(3));
+    CHECK(probe.first == full.first);
+    CHECK(probe.second == 0);
+}
 
 TEST_CASE("ADMC collected-contact current uses signed particle weight and the actual step duration") {
     uepm::mesh::mesh mesh;

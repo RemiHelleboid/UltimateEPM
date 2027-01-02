@@ -1,3 +1,4 @@
+#include "ramo_current.hpp"
 /**
  * @file self_consistent_device_mmmc_simulation_2d.cpp
  * @author remzerrr (remi.helleboid@gmail.com)
@@ -176,8 +177,7 @@ void self_consistent_device_mmmc_simulation_2d::initialize_contact_elements() {
             throw std::runtime_error("MMMC cannot find contact region '" + contact_name + "'.");
         }
         const auto&                                 contact_vertex_indices = contact_region->get_unique_vertices();
-        std::vector<std::shared_ptr<mesh::element>> contact_elements;
-        contact_elements.reserve(element_indices.size());
+        bool has_contact_cells = false;
 
         for (const auto element_index : element_indices) {
             if (element_index >= list_bulk_elements.size()) {
@@ -209,7 +209,7 @@ void self_consistent_device_mmmc_simulation_2d::initialize_contact_elements() {
                 throw std::runtime_error("MMMC cannot determine inward injection direction for contact '" +
                                          contact_name + "'.");
             }
-            contact_elements.push_back(element);
+            has_contact_cells = true;
             m_list_element_contact.push_back(element_index);
             m_list_element_contact_ptr.push_back(element);
             m_list_element_contact_owner_index.push_back(contact_index);
@@ -219,8 +219,8 @@ void self_consistent_device_mmmc_simulation_2d::initialize_contact_elements() {
             m_list_element_contact_face_vertices.push_back(std::move(contact_face_vertices));
         }
 
-        if (!contact_elements.empty()) {
-            update_built_in_contact_voltage_offset(contact_name, contact_elements);
+        if (has_contact_cells) {
+            update_built_in_contact_voltage_offset(contact_name);
         }
     }
 }
@@ -949,7 +949,7 @@ std::pair<double, double> self_consistent_device_mmmc_simulation_2d::compute_adm
     }
     for (const auto& particle : m_admc_particles) {
         const mesh::vector3 position_um = to_mesh_position_um(particle.particle.state().position_m);
-        if (restrict_to_probe && !m_simulation_options.m_current_probe.m_box_um.is_inside_2d(position_um)) {
+        if (restrict_to_probe && !device::inside_probe(m_simulation_options.m_current_probe.m_box_um, position_um, 2)) {
             continue;
         }
         const double current = compute_admc_ramo_current_for_particle(particle);
@@ -968,8 +968,8 @@ double self_consistent_device_mmmc_simulation_2d::compute_admc_ramo_current_for_
     const mesh::vector3 ramo_field = get_RamoUnitaryElectricField_at_position(position_um, particle.containing_element);
     const double        signed_charge_C =
         particle.weight * ADMC::carrier_charge_sign(particle.particle.type()) * constants::q_e;
-    return signed_charge_C * particle.particle.state().total_velocity_m_per_s.dot(ramo_field) *
-           ramo_current_scale_factor();
+    return device::ramo_current_A(signed_charge_C, particle.particle.state().total_velocity_m_per_s,
+                                  ramo_field, ramo_current_scale_factor());
 }
 
 double self_consistent_device_mmmc_simulation_2d::max_admc_particle_electric_field_V_per_cm() const {
@@ -1054,9 +1054,7 @@ void self_consistent_device_mmmc_simulation_2d::export_interface_diagnostics_csv
         std::filesystem::create_directories(output_path.parent_path());
     }
     std::ofstream stream(output_path);
-    if (!stream.is_open()) {
-        throw std::runtime_error("Could not open MMMC interface diagnostics CSV file '" + filename + "'.");
-    }
+    stream.exceptions(std::ios::failbit | std::ios::badbit);
     stream << std::setprecision(std::numeric_limits<double>::max_digits10);
     stream << "iteration,time_s,pbmc_particle_count,admc_particle_count,pbmc_total_weight,admc_total_weight,"
               "pbmc_buffer_particle_count,admc_buffer_particle_count,pbmc_buffer_weight,admc_buffer_weight,"
@@ -1081,6 +1079,7 @@ void self_consistent_device_mmmc_simulation_2d::export_interface_diagnostics_csv
                << sample.rapid_recross_weight << ',' << sample.mean_rapid_recross_interval_steps << ','
                << sample.buffer_exit_count << ',' << sample.mean_buffer_residence_steps << '\n';
     }
+    stream.close();
 }
 
 void self_consistent_device_mmmc_simulation_2d::run_self_consistent_transport_simulation() {
@@ -1121,10 +1120,6 @@ void self_consistent_device_mmmc_simulation_2d::run_self_consistent_transport_si
 
     const auto finalize_poisson_batch = [&](double sample_time_s) {
         if (common_options().m_frozen_field_mode) {
-            return;
-        }
-        if (poisson_sample_count == 0) {
-            update_self_consistent_potential(false);
             return;
         }
 
@@ -1174,10 +1169,6 @@ void self_consistent_device_mmmc_simulation_2d::run_self_consistent_transport_si
             break;
         }
 
-        if (apply_scheduled_contact_voltage_events(m_state.m_time_s)) {
-            finalize_poisson_batch(m_state.m_time_s);
-        }
-
         if (m_common_options.m_auto_background_ramo_current && has_pending_scheduled_particle_injection() &&
             m_state.m_time_s >= m_simulation_options.m_scheduled_particle_injection.m_time_s &&
             m_common_options.m_background_ramo_current_A == 0.0) {
@@ -1190,19 +1181,33 @@ void self_consistent_device_mmmc_simulation_2d::run_self_consistent_transport_si
         const std::size_t impact_events_before_step = m_simulation_history.m_impact_ionization_positions.size();
         advance_mmmc_particles_one_time_step();
 
-        const auto pbmc_currents       = compute_ramo_currents(true, true);
-        const auto admc_currents       = compute_admc_ramo_current();
-        const auto admc_probe_currents = compute_admc_ramo_current(true);
-
         const bool is_sampling_step = !common_options().m_frozen_field_mode && nonlinear_warmup_steps_remaining == 0;
         if (is_sampling_step) {
             add_particle_charges_to_elements();
             ++poisson_sample_count;
-            accumulator_ramo_current_electron += pbmc_currents.electron + admc_currents.first;
-            accumulator_ramo_current_hole += pbmc_currents.hole + admc_currents.second;
+            if (common_options().m_passive_quench_circuit.m_enabled) {
+                const auto circuit = compute_ramo_currents(true, false);
+                const auto drift = compute_admc_ramo_current();
+                accumulator_ramo_current_electron += circuit.electron + drift.first;
+                accumulator_ramo_current_hole += circuit.hole + drift.second;
+            }
         } else if (nonlinear_warmup_steps_remaining > 0) {
             --nonlinear_warmup_steps_remaining;
         }
+
+        // A final partial batch can inject carriers. Include them in both history and the restart state.
+        const bool last_step = m_state.m_iteration + 1 == total_iterations;
+        const double sample_time_s = m_state.m_time_s + m_simulation_options.m_time_step;
+        const bool changed = apply_scheduled_contact_voltage_events(sample_time_s);
+        if (changed) m_previous_poisson_solution.resize(0);
+        if (poisson_sample_count > 0 && (changed || poisson_sample_count == poisson_frequency() || last_step)) {
+            finalize_poisson_batch(sample_time_s);
+        }
+
+        // Match the history sample to the active population after contact injection.
+        const auto pbmc_currents       = compute_ramo_currents(true, true);
+        const auto admc_currents       = compute_admc_ramo_current();
+        const auto admc_probe_currents = compute_admc_ramo_current(true);
 
         ramo_current_electron = pbmc_currents.electron + admc_currents.first;
         ramo_current_hole     = pbmc_currents.hole + admc_currents.second;
@@ -1210,12 +1215,6 @@ void self_consistent_device_mmmc_simulation_2d::run_self_consistent_transport_si
         probe_ramo_current_electron = pbmc_currents.probe_electron + admc_probe_currents.first;
         probe_ramo_current_hole     = pbmc_currents.probe_hole + admc_probe_currents.second;
         probe_ramo_current          = probe_ramo_current_electron + probe_ramo_current_hole;
-
-        // A final partial batch can inject carriers. Include them in both history and the restart state.
-        const bool last_step = m_state.m_iteration + 1 == total_iterations;
-        if (poisson_sample_count > 0 && (poisson_sample_count == poisson_frequency() || last_step)) {
-            finalize_poisson_batch(m_state.m_time_s + m_simulation_options.m_time_step);
-        }
 
         record_interface_diagnostics(m_state.m_iteration + 1, m_state.m_time_s + m_simulation_options.m_time_step);
         m_state.m_time_s += m_simulation_options.m_time_step;

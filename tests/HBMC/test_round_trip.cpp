@@ -8,6 +8,7 @@
 #include <random>
 
 #include "hbmc_device_simulation.hpp"
+#include "fbmc_ramo.hpp"
 #include "materials.hpp"
 #include "msh_file.hpp"
 #include "physical_constants.hpp"
@@ -80,6 +81,31 @@ TEST_CASE("HBMC resolves band transfers and silicon walls within a synchronized 
     options.m_keep_particle_history = true;
     constexpr double target_time = 3.0e-16;
     options.m_maximum_geometry_subsegment_time_s = target_time;
+
+    SUBCASE("Both transport populations contribute to the same signed Ramo probe") {
+        options.m_enable_ramo_current = true;
+        options.m_use_constant_ramo_weighting_field = true;
+        options.m_constant_ramo_weighting_field_per_m = {2e6, 0, 0};
+        options.m_current_probe.m_enabled = true;
+        options.m_current_probe.m_box_um = uepm::mesh::bbox({0.2, 0, 0}, {0.3, 0.25, 0});
+        uepm::hbmc::hbmc_device_simulation simulation(device, bands, uepm::PBMC::load_pbmc_material_model(), config);
+        simulation.add_electron({0.2400005, 0.12, 0});
+        simulation.add_electron({0.1, 0.12, 0});
+        uepm::fbmc::RamoCurrents measured;
+        for (const auto& carrier : simulation.carriers()) {
+            const auto state = carrier.snapshot();
+            measured.add(options, 2, *carrier.element, state.position_um, state.velocity_m_per_s,
+                         carrier.type, carrier.weight);
+        }
+        const auto first = simulation.carriers()[0].snapshot();
+        const auto second = simulation.carriers()[1].snapshot();
+        REQUIRE(first.full_band);
+        REQUIRE_FALSE(second.full_band);
+        const auto factor = -uepm::constants::q_e * 2.5 * 2e6;
+        CHECK(measured.probe_electron / factor == doctest::Approx(first.velocity_m_per_s.x()));
+        CHECK(measured.electron / factor == doctest::Approx(first.velocity_m_per_s.x() + second.velocity_m_per_s.x()));
+        CHECK(measured.hole == 0);
+    }
 
     SUBCASE("An electron can cross both interfaces") {
         uepm::hbmc::hbmc_device_simulation simulation(device, bands, uepm::PBMC::load_pbmc_material_model(), config);

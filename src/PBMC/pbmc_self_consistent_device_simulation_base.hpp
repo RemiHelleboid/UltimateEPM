@@ -10,6 +10,7 @@
  */
 
 #pragma once
+#include "device_contacts.hpp"
 
 #include <cstddef>
 #include <map>
@@ -29,10 +30,7 @@
 
 namespace uepm::PBMC {
 
-struct scheduled_contact_voltage_event {
-    double                        m_time_s = 0.0;
-    std::map<std::string, double> m_contact_voltages_V;
-};
+using scheduled_contact_voltage_event = device::VoltageEvent;
 
 struct options_self_consistent_device_pbmc_common {
     bool        m_frozen_field_mode = false;
@@ -100,8 +98,7 @@ class self_consistent_device_pbmc_simulation_base : public device_pbmc_simulatio
                                                 int         seed_random_generator = 0);
 
     void validate_common_self_consistent_options() const;
-    void update_built_in_contact_voltage_offset(const std::string&                                 contact_name,
-                                                const std::vector<std::shared_ptr<mesh::element>>& contact_elements);
+    void update_built_in_contact_voltage_offset(const std::string& contact_name);
     bool is_transport_material_element(mesh::element& element);
 
     const options_self_consistent_device_pbmc_common& common_options() const;

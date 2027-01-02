@@ -2,6 +2,7 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -33,7 +34,7 @@ T nested_value_at(const YAML::Node& config,
 
 template <typename Event>
 std::vector<Event> parse_contact_voltage_schedule(const YAML::Node& config) {
-    if (!value_at<bool>(config, "contact_voltage_schedule", "enabled")) {
+    if (!config["contact_voltage_schedule"] || !value_at<bool>(config, "contact_voltage_schedule", "enabled")) {
         return {};
     }
     const YAML::Node events = config["contact_voltage_schedule"]["events"];
@@ -57,6 +58,9 @@ std::vector<Event> parse_contact_voltage_schedule(const YAML::Node& config) {
 
         Event event;
         event.m_time_s = event_node["time_s"].as<double>();
+        if (!std::isfinite(event.m_time_s) || event.m_time_s < 0) {
+            throw std::invalid_argument("Scheduled contact-voltage event time must be finite and non-negative.");
+        }
         for (const auto& voltage_entry : event_node["voltages_V"]) {
             event.m_contact_voltages_V.emplace(voltage_entry.first.as<std::string>(),
                                                voltage_entry.second.as<double>());
@@ -64,7 +68,7 @@ std::vector<Event> parse_contact_voltage_schedule(const YAML::Node& config) {
         schedule.push_back(std::move(event));
     }
 
-    std::sort(schedule.begin(), schedule.end(), [](const Event& lhs, const Event& rhs) {
+    std::stable_sort(schedule.begin(), schedule.end(), [](const Event& lhs, const Event& rhs) {
         return lhs.m_time_s < rhs.m_time_s;
     });
     return schedule;

@@ -2,8 +2,8 @@
 
 #include <fmt/format.h>
 
-#include <cctype>
 #include <chrono>
+#include <cmath>
 #include <ctime>
 #include <fstream>
 #include <iomanip>
@@ -99,21 +99,6 @@ std::string seconds(double value) { return fmt::format("{:.16e}", value); }
 // different solver when an existing output directory is reused.
 }  // namespace
 
-void resolve_output_directory(Method method, YAML::Node config) {
-    auto     output = config["run"]["output_directory"];
-    fs::path path   = output.as<std::string>();
-    if (path.empty()) {
-        // Old ADMC, PBMC and MMMC inputs use a mesh-derived working directory.
-        const auto stem = fs::path(config["input"]["device_mesh"].as<std::string>()).stem().string();
-        auto       name = std::string(method_name(method));
-        for (auto& c : name) {
-            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        }
-        path = "self_consistent_" + name + "_" + stem;
-    }
-    output = fs::absolute(path).lexically_normal().string();
-}
-
 void Invocation::simulate(const std::function<RunResult(RunOutputs)>& solve) const {
     if (!run) {
         return;
@@ -197,7 +182,24 @@ void Invocation::simulate(const std::function<RunResult(RunOutputs)>& solve) con
             options.frequency = frequency;
             options.depth_um  = config["geometry_2d"]["effective_depth_um"].as<double>();
             options.binary    = viz["format"].as<std::string>() == "binary";
-            options.averages  = output["mesh_particle_local_averages"].as<bool>(true);
+            options.method = method;
+            options.material_root = config["input"]["material_root"].as<std::string>();
+            options.particles = viz["particles"]["enabled"].as<bool>();
+            const auto preset = viz["preset"].as<std::string>();
+            const bool standard = preset != "minimal";
+            const auto mesh = viz["mesh"];
+            auto enabled = [&](const char* key, bool fallback) {
+                return mesh ? mesh[key].as<bool>(fallback) : fallback;
+            };
+            options.electrostatics = enabled("electrostatics", true);
+            options.doping = enabled("doping", standard);
+            options.materials = enabled("materials", standard);
+            options.weighting_field = enabled("weighting_field", standard);
+            options.charge_density = enabled("charge_density", standard);
+            const bool stats = output["mesh_particle_local_averages"].as<bool>(true);
+            options.averages = stats && enabled("particle_statistics", standard);
+            options.carrier_resolved = stats && enabled("carrier_resolved", preset == "full");
+            options.model_fractions = stats && enabled("transport_model_fractions", preset == "full");
             options.x_cut     = viz["x_cut"].as<bool>();
             if (method == Method::FBMC || method == Method::HBMC) {
                 const auto fb = config["fbmc"];
@@ -213,10 +215,16 @@ void Invocation::simulate(const std::function<RunResult(RunOutputs)>& solve) con
         }
         std::optional<TrajectoryWriter> trajectories;
         if (output["trajectories"]["enabled"].as<bool>()) {
-            trajectories.emplace(directory / "trajectories");
+            const auto path = directory / "trajectories";
+            if (fs::is_symlink(path)) throw std::invalid_argument("Invalid trajectory directory");
+            trajectories.emplace(path);
         }
         if (method == Method::MMMC || method == Method::HBMC) {
-            fs::create_directories(directory / "diagnostics");
+            const auto path = directory / (method == Method::MMMC ? interface_file : band_file);
+            if (fs::is_symlink(path.parent_path()) || fs::is_symlink(path)) {
+                throw std::invalid_argument("Invalid diagnostic output path");
+            }
+            fs::create_directories(path.parent_path());
         }
         const auto result = solve({writer ? &*writer : nullptr,
                                    visualization ? &*visualization : nullptr,
@@ -231,12 +239,13 @@ void Invocation::simulate(const std::function<RunResult(RunOutputs)>& solve) con
             manifest["trajectory_schema_version"] = 1;
         }
         if (visualization) {
-            visualization->finish();
             files["mesh_series"]                     = "visualization/mesh/mesh.pvd";
-            files["particle_series"]                 = "visualization/particles/particles.pvd";
+            if (viz["particles"]["enabled"].as<bool>()) {
+                files["particle_series"] = "visualization/particles/particles.pvd";
+            }
             files["scene"]                           = "visualization/open_scene.py";
             results["visualization_frames"]          = visualization->size();
-            manifest["visualization_schema_version"] = 1;
+            manifest["visualization_schema_version"] = 2;
         }
         if (writer) {
             writer->finish();
@@ -249,13 +258,19 @@ void Invocation::simulate(const std::function<RunResult(RunOutputs)>& solve) con
         results["iterations"]            = result.iterations;
         results["remaining_electrons"]   = result.remaining_electrons;
         results["remaining_holes"]       = result.remaining_holes;
-        simulation["termination_reason"] = result.final_time_s >= requested ? "final_time_reached" : "early_stop";
+        // The fixed-step solvers stop by iteration count. Repeated addition of
+        // dt can leave the reported clock slightly below the requested time.
+        const bool fixed_steps = method == Method::PBMC || method == Method::MMMC;
+        const double dt = config["simulation"]["time_step_s"].as<double>();
+        const bool reached = fixed_steps ? result.iterations >= std::ceil(requested / dt)
+                                         : result.final_time_s >= requested;
+        simulation["termination_reason"] = reached ? "final_time_reached" : "early_stop";
         files["final_particles"]         = particle_file;
         if (method == Method::MMMC) {
-            files["interface_transfers"] = "diagnostics/interface_transfers.csv";
+            files["interface_transfers"] = interface_file;
         }
         if (method == Method::HBMC) {
-            files["band_transfers"] = "diagnostics/band_transfers.csv";
+            files["band_transfers"] = band_file;
         }
         finish("completed");
     } catch (const std::exception& error) {

@@ -1,5 +1,6 @@
 # 2D self-consistent PBMC example for an nMOS device.
 
+schema_version: 1
 input:
   device_mesh: nmos.msh
   material_root: ""

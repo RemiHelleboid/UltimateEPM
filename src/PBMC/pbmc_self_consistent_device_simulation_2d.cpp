@@ -85,8 +85,7 @@ void self_consistent_device_pbmc_simulation_2d::initialize_contact_elements() {
             throw std::runtime_error("Cannot find contact region '" + contact_name + "'.");
         }
         const auto&                                 contact_vertex_indices = contact_region->get_unique_vertices();
-        std::vector<std::shared_ptr<mesh::element>> contact_elements;
-        contact_elements.reserve(element_indices.size());
+        bool has_contact_cells = false;
 
         for (const auto element_index : element_indices) {
             if (element_index >= list_bulk_elements.size()) {
@@ -119,7 +118,7 @@ void self_consistent_device_pbmc_simulation_2d::initialize_contact_elements() {
                                          "'.");
             }
 
-            contact_elements.push_back(element);
+            has_contact_cells = true;
             m_list_element_contact.push_back(element_index);
             m_list_element_contact_ptr.push_back(element);
             m_list_element_contact_owner_index.push_back(contact_index);
@@ -129,8 +128,8 @@ void self_consistent_device_pbmc_simulation_2d::initialize_contact_elements() {
             m_list_element_contact_face_vertices.push_back(std::move(contact_face_vertices));
         }
 
-        if (!contact_elements.empty()) {
-            update_built_in_contact_voltage_offset(contact_name, contact_elements);
+        if (has_contact_cells) {
+            update_built_in_contact_voltage_offset(contact_name);
         }
     }
 }
@@ -697,12 +696,6 @@ void self_consistent_device_pbmc_simulation_2d::run_self_consistent_transport_si
         if (common_options().m_frozen_field_mode) {
             return;
         }
-        if (poisson_sample_count == 0) {
-            // A voltage event immediately following a completed batch still
-            // needs to update the field before the next transport step.
-            update_self_consistent_potential(false);
-            return;
-        }
 
         const double sample_count                   = static_cast<double>(poisson_sample_count);
         const double averaged_ramo_current_electron = accumulator_ramo_current_electron / sample_count;
@@ -750,13 +743,6 @@ void self_consistent_device_pbmc_simulation_2d::run_self_consistent_transport_si
             break;
         }
 
-        // Apply scheduled voltages at transport-step resolution. If an event
-        // cuts a Poisson window short, finalize that partial window with its
-        // actual sample count before propagating under the new field.
-        if (apply_scheduled_contact_voltage_events(m_state.m_time_s)) {
-            finalize_poisson_batch(m_state.m_time_s);
-        }
-
         if (m_common_options.m_auto_background_ramo_current && has_pending_scheduled_particle_injection() &&
             m_state.m_time_s >= m_simulation_options.m_scheduled_particle_injection.m_time_s &&
             m_common_options.m_background_ramo_current_A == 0.0) {
@@ -769,32 +755,36 @@ void self_consistent_device_pbmc_simulation_2d::run_self_consistent_transport_si
         const std::size_t impact_events_before_step = m_simulation_history.m_impact_ionization_positions.size();
         transport_particles_one_time_step();
 
-        const auto currents         = compute_ramo_currents(true, true);
         const bool is_sampling_step = !common_options().m_frozen_field_mode && nonlinear_warmup_steps_remaining == 0;
         if (is_sampling_step) {
             add_particle_charges_to_elements();
             ++poisson_sample_count;
-            accumulator_ramo_current_electron += currents.electron;
-            accumulator_ramo_current_hole += currents.hole;
+            if (common_options().m_passive_quench_circuit.m_enabled) {
+                const auto circuit = compute_ramo_currents(true, false);
+                accumulator_ramo_current_electron += circuit.electron;
+                accumulator_ramo_current_hole += circuit.hole;
+            }
         } else if (nonlinear_warmup_steps_remaining > 0) {
             --nonlinear_warmup_steps_remaining;
         }
 
-        // History stores the current of this transport step. Batch-averaged
-        // currents are computed separately below for the external circuit.
+        // A final partial batch can inject carriers. Include them in both history and the restart state.
+        const bool last_step = m_state.m_iteration + 1 == total_iterations;
+        const double sample_time_s = m_state.m_time_s + m_simulation_options.m_time_step;
+        const bool changed = apply_scheduled_contact_voltage_events(sample_time_s);
+        if (changed) m_previous_poisson_solution.resize(0);
+        if (poisson_sample_count > 0 && (changed || poisson_sample_count == poisson_frequency() || last_step)) {
+            finalize_poisson_batch(sample_time_s);
+        }
+
+        // Match the history sample to the active population after contact injection.
+        const auto currents         = compute_ramo_currents(true, true);
         ramo_current_electron = currents.electron;
         ramo_current_hole     = currents.hole;
         ramo_current = ramo_current_electron + ramo_current_hole - common_options().m_background_ramo_current_A;
         probe_ramo_current_electron = currents.probe_electron;
         probe_ramo_current_hole     = currents.probe_hole;
         probe_ramo_current          = probe_ramo_current_electron + probe_ramo_current_hole;
-
-        // A final partial batch can inject carriers. Include them in both history and the restart state.
-        const bool last_step = m_state.m_iteration + 1 == total_iterations;
-        if (poisson_sample_count > 0 && (poisson_sample_count == poisson_frequency() || last_step)) {
-            const double poisson_sample_time_s = m_state.m_time_s + m_simulation_options.m_time_step;
-            finalize_poisson_batch(poisson_sample_time_s);
-        }
 
         m_state.m_time_s += m_simulation_options.m_time_step;
         ++m_state.m_iteration;

@@ -76,6 +76,7 @@ class hbmc_device_simulation {
     std::size_t injected_holes() const { return m_injected_holes; }
     std::size_t impact_ionization_events() const { return m_impact_ionization_events; }
     std::size_t active_carriers() const { return m_active_count; }
+    const device::ContactVoltages& applied_voltages() const { return m_poisson->applied_voltages(); }
     double time_s() const { return m_time_s; }
     bool has_pending_injections() const;
     model_compute_times compute_times() const {

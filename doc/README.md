@@ -8,7 +8,7 @@
 
 UltimateEPM is a C++ framework for computing semiconductor band structures with the empirical pseudopotential method (EPM) and simulating carrier transport with Monte Carlo methods. You can trace a band along a crystal symmetry path, use a full Brillouin zone mesh to calculate scattering rates, or follow electrons and holes through a device as their charge changes the electric field.
 
-[Runnable examples](../examples/README.md) · [Quick start](#quick-start) · [Density of states](#density-of-states) · [Bulk transport](#bulk-transport) · [ADMC](#advection-diffusion-monte-carlo) · [Device simulation](#device-simulation) · [Applications](#applications) · [Materials](#materials)
+[Runnable examples](../examples/README.md) · [Quick start](#quick-start) · [Density of states](#density-of-states) · [Bulk transport](#bulk-transport) · [ADMC](#advection-diffusion-monte-carlo) · [Device simulation](#device-simulation) · [Applications](#applications) · [Materials](#materials) · [Project status and roadmap](roadmap.md)
 
 | Silicon band structure | Hybrid Monte Carlo device simulation |
 | :---: | :---: |
@@ -182,17 +182,17 @@ Reuse the same junction mesh, bias and contact settings with the ADMC solver. Th
 ```bash
 ./apps/device_admc.epm -c ../examples/device_simulation/pn_junction/pbmc/pn_reverse.yaml \
   --set simulation.final_time_s=1e-14 --set simulation.time_step_s=1e-15 \
-  --set run.output_directory="$PWD/admc_pn"
+  --set transport.impact_ionization=false -o "$PWD/admc_pn"
 ```
 
-Check `admc_pn/simulation_manifest.txt` for the run settings and `observables/history.csv` for the time evolution. Both junction examples are short startup checks. For a comparison of the two models, choose a common physical duration and check time-step convergence for each solver.
+Check `admc_pn/manifest.yaml` for the run settings and `observables/history.csv` for the time evolution. Both junction examples are short startup checks. For a comparison of the two models, choose a common physical duration and check time-step convergence for each solver.
 
 ### More device examples
 
 | To explore | Start with |
 | --- | --- |
-| Forward and reverse bias | [PBMC junction configurations and mesh](../examples/device_simulation/pn_junction/pbmc/) |
-| Gate bias and terminal currents | [nMOS configurations](../examples/device_simulation/nmos/pbmc/) and [current plotting notebook](../examples/device_simulation/nmos/pbmc/plot_currents.ipynb) |
+| Forward and reverse bias | [Junction examples for all five methods](../examples/device_simulation/pn_junction/) |
+| Gate bias and terminal currents | [nMOS configurations](../examples/device_simulation/nmos/) and [current plotting notebook](../examples/device_simulation/nmos/pbmc/plot_currents.ipynb) |
 | Full-band transport in a junction | [FBMC workflow script](../examples/device_simulation/pn_junction/fbmc/run.sh) |
 | Switching between PBMC and FBMC in different device regions | [Hybrid Monte Carlo walkthrough](../examples/device_simulation/pn_junction/hbmc/README.md) |
 

@@ -1,7 +1,7 @@
 add_library(device_io STATIC device_config.cpp device_defaults.cpp device_cli.cpp device_output.cpp device_history.cpp device_particles.cpp device_visualization.cpp device_trajectories.cpp)
 add_library(uepm::device_io ALIAS device_io)
 target_include_directories(device_io PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(device_io PUBLIC yaml-cpp::yaml-cpp PRIVATE fmt::fmt libfile libmesh)
+target_link_libraries(device_io PUBLIC yaml-cpp::yaml-cpp PRIVATE fmt::fmt libfile libmesh libphysics)
 target_compile_features(device_io PUBLIC cxx_std_20)
 target_compile_definitions(device_io PRIVATE UEPM_VERSION="${PROJECT_VERSION}")
 

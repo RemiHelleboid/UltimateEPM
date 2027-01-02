@@ -20,6 +20,7 @@ namespace uepm::device_io { class TrajectoryWriter; }
 namespace uepm::device_io { struct ParticleState; class ParticleSink; }
 
 namespace uepm::fbmc {
+struct RamoCurrents;
 void restore_full_band_particle(particle& carrier, mesh_bz::ElectronPhonon& mesh,
                                 fbmc_transport_kernel& transport, const device_io::ParticleState& row);
 
@@ -158,6 +159,7 @@ class device_fbmc_simulation {
 
     std::pair<double, double> compute_ramo_current() const;
     std::pair<double, double> compute_probe_ramo_current() const;
+    const device::ContactVoltages& applied_voltages() const { return m_poisson->applied_voltages(); }
     double time_s() const noexcept { return m_time_s; }
     std::size_t iteration() const noexcept { return m_iteration; }
     std::size_t number_of_particles() const noexcept { return m_particles.size(); }
@@ -201,6 +203,7 @@ class device_fbmc_simulation {
     void update_contact_reservoirs(double duration, bool inject);
     void add_particle(const mesh::vector3& position_um, particle_type type, double weight,
                       const mesh::vector3* inward_normal);
+    RamoCurrents ramo_currents() const;
     void record_history_sample();
 };
 

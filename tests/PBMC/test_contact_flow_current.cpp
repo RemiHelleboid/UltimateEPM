@@ -10,6 +10,7 @@
 #include <string>
 
 #include "device.hpp"
+#include "device_trajectories.hpp"
 #include "device_pbmc_simulation.hpp"
 #include "element2d.hpp"
 #include "pbmc_device_history.hpp"
@@ -21,6 +22,7 @@ namespace {
 class contact_flow_harness : public uepm::PBMC::device_pbmc_simulation {
  public:
     using device_pbmc_simulation::device_pbmc_simulation;
+    using device_pbmc_simulation::write_pbmc_particles;
 
     const auto& particles() const { return m_list_particles; }
 
@@ -150,6 +152,35 @@ TEST_CASE("PBMC transport attributes a segment crossing to its contact before re
     CHECK(simulation.get_number_electrons() == 0);
     CHECK(simulation.collected_contact_total_currents_A()[0] ==
           doctest::Approx(-2.0 * elementary_charge_C / options.m_time_step));
+}
+
+TEST_CASE("PBMC trajectory events match the physical collision count") {
+    uepm::file::msh_file input(std::string(PROJECT_SRC_DIR) + "/examples/PBMC/PN/pn_2d.msh");
+    input.read_mesh();
+    uepm::device::device device{input.get_p_mesh()};
+    for (bool event_driven : {false, true}) {
+        uepm::PBMC::options_device_PBMC options;
+        options.m_event_driven_scattering = event_driven;
+        options.m_activate_impact_ionization = false;
+        options.m_time_step = 1.0e-16;
+        options.m_nb_threads = 2;
+        contact_flow_harness simulation(device, options, {0.25, 0.125, 0.0}, 128, 0, 3);
+        uepm::device_io::TrajectoryWriter writer(event_driven ? "flight_events" : "fixed_events");
+        simulation.set_outputs({.trajectories = &writer, .results = {}});
+        const auto enumerate = [&](auto& sink) { simulation.write_pbmc_particles(sink); };
+        writer.sample(0, 0, enumerate);
+        for (std::size_t step = 1; step <= 20; ++step) {
+            simulation.advance_particles_one_time_step();
+            writer.sample(step, step * options.m_time_step, enumerate);
+        }
+        writer.finish();
+        REQUIRE(simulation.particles().size() == 128);
+        std::size_t collisions = 0;
+        for (const auto& particle : simulation.particles()) {
+            collisions += particle->history().total_scattering_event_count();
+        }
+        CHECK(writer.events() == 128 + collisions);
+    }
 }
 
 TEST_CASE("Event-driven PBMC processes multiple collisions and synchronizes survivors") {

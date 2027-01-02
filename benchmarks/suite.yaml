@@ -7,7 +7,7 @@ profiles:
 # Run each required preparation step once, outside Hyperfine.
 fixtures:
   mesh:
-    - [bz_mesh.epm, --mode, conduction, --level, 0, --mesh, 0.3, --bz-domain, full, --nogui, -o, bz_geometry.msh]
+    - [bz_mesh.epm, --mode, conduction, --level, 0, --mesh, 0.3, --bz-domain, full, --nogui, -d, ".", -o, bz_geometry.msh]
     - [bz_bands.epm, -f, bz_geometry.msh, -m, Si, -c, 2, -v, 4, -n, 10, --bz-domain, full, -j, 1, -o, bz_bands.msh]
   rates:
     - [scattering_elph_fbmc.epm, -f, bz_bands.msh, -m, Si, --carrier, electron,

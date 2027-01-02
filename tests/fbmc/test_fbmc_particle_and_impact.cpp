@@ -267,10 +267,10 @@ TEST_CASE("FBMC exports mesh diagnostics and VTK metadata even with an empty par
     const auto base = std::filesystem::temp_directory_path() / "uepm_fbmc_snapshot_test";
     uepm::device_io::VisualizationOptions settings;
     settings.depth_um = 2.5;
+    settings.method = uepm::device_io::Method::FBMC;
     settings.constant_field_V_per_m = uepm::device_io::Components{1500, 0, 0};
     uepm::device_io::Visualization output(base, settings);
     output.frame(0, 0, *input.get_p_mesh(), [&](auto& sink) { simulation.write_particles(sink); });
-    output.finish();
     const auto vtp = base / "particles/particles_000000000000.vtp";
     const auto vtu = base / "mesh/mesh_000000000000.vtu";
     const auto pvd = base / "test.pvd";
@@ -282,14 +282,27 @@ TEST_CASE("FBMC exports mesh diagnostics and VTK metadata even with an empty par
         contents << input_file.rdbuf();
         return contents.str();
     };
+    const auto scene = read_file(base / "open_scene.py");
+    REQUIRE(scene.find("def refresh_scene()") != std::string::npos);
+    const auto mesh_index = base / "mesh/mesh.pvd";
+    const auto particle_index = base / "particles/particles.pvd";
+    CHECK(read_file(mesh_index).find(vtu.filename().string()) != std::string::npos);
+    CHECK(read_file(particle_index).find(vtp.filename().string()) != std::string::npos);
+    output.frame(2, 2e-15, *input.get_p_mesh(), [&](auto& sink) { simulation.write_particles(sink); });
+    CHECK(read_file(mesh_index).find("mesh_000000000002.vtu") != std::string::npos);
+    CHECK(read_file(particle_index).find("particles_000000000002.vtp") != std::string::npos);
+    CHECK(read_file(base / "open_scene.py") == scene);
+    CHECK_THROWS(output.frame(3, 3e-15, *input.get_p_mesh(), [](auto&) { throw std::runtime_error("incomplete"); }));
+    CHECK(read_file(mesh_index).find("mesh_000000000003.vtu") == std::string::npos);
+    CHECK(read_file(particle_index).find("particles_000000000003.vtp") == std::string::npos);
     const auto particles = read_file(vtp);
     CHECK(particles.find("NumberOfPoints=\"0\"") != std::string::npos);
     CHECK(particles.find("GlobalIds=\"particle_index\"") != std::string::npos);
     CHECK(particles.find("Name=\"velocity_m_per_s\"") != std::string::npos);
     CHECK(particles.find("Name=\"band_index\"") != std::string::npos);
     const auto mesh = read_file(vtu);
-    CHECK(mesh.find("Name=\"particle_local_current_density_A_per_m2\"") != std::string::npos);
-    CHECK(mesh.find("Name=\"electric_field_V_per_m\" NumberOfComponents=\"3\" format=\"ascii\">\n1500 0 0") !=
+    CHECK(mesh.find("Name=\"current_density_A_per_m2\"") != std::string::npos);
+    CHECK(mesh.find("Name=\"cell_electric_field_V_per_m\" NumberOfComponents=\"3\" format=\"ascii\">\n1500 0 0") !=
           std::string::npos);
     const auto series = read_file(pvd);
     CHECK(series.find("file=\"first.vtp\"") < series.find("file=\"second.vtp\""));
@@ -310,6 +323,8 @@ TEST_CASE("FBMC Poisson reproduces electrode fields and updates them after mobil
         config.ramo_electrode = high;
         config.frequency = 2;
         config.effective_depth_um = 2.0;
+        config.schedule = {{0, {{high, 1.0}}}, {5e-15, {{high, 2.0}}}};
+        config.contact_voltages_V[high] = 0;
         uepm::fbmc::fbmc_device_poisson poisson(mesh, materials, config);
         const uepm::mesh::vector3 probe = is_2d ? uepm::mesh::vector3{0.24, 0.12, 0.0}
                                                 : uepm::mesh::vector3{0.47, 0.49, 0.51};
@@ -342,6 +357,16 @@ TEST_CASE("FBMC Poisson reproduces electrode fields and updates them after mobil
         poisson.update_if_due(true);
         CHECK(element->interpolate_scalar_at_location("PoissonSolution", probe) == doctest::Approx(potential));
         CHECK(element->get_vertices().front()->get_electron_density() == 0.0);
+
+        // A scheduled step interrupts a partially accumulated charge window.
+        CHECK(poisson.applied_voltages().at(high) == 1.0);
+        double duration = 0;
+        poisson.accumulate({}, 1e-15);
+        poisson.update_if_due(false, [&](double dt) { duration = dt; }, 5e-15);
+        CHECK(duration == 1e-15);
+        CHECK(poisson.applied_voltages().at(high) == 2.0);
+        CHECK(element->interpolate_scalar_at_location("PoissonSolution", probe) == doctest::Approx(2 * potential));
+        CHECK((element->interpolate_vector_at_location("RamoUnitaryPotential_gradient", probe) - weighting).norm() < 1e-5);
     };
     SUBCASE("2D PN mesh") { verify("/examples/PBMC/PN/pn_2d.msh", true, "cathode", "anode"); }
     SUBCASE("3D cube mesh") { verify("/tests/test_data/cube.msh", false, "z_min", "z_max"); }

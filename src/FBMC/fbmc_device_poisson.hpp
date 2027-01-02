@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "vector_mesh.hpp"
+#include "device_contacts.hpp"
 
 namespace uepm::mesh { class mesh; class element; }
 namespace uepm::physics { class material_database; }
@@ -33,6 +34,10 @@ struct fbmc_poisson_config {
     std::string ramo_electrode;
     double old_potential_fraction = 0.0;
     double effective_depth_um = 1.0;
+    std::vector<device::VoltageEvent> schedule;
+    std::vector<std::string> built_in_contacts;
+    double built_in_scale = 1.0;
+    double temperature_K = 300.0;
 
     void validate() const;
 };
@@ -44,7 +49,8 @@ class fbmc_device_poisson {
 
     void accumulate(std::span<const device_fbmc_particle> particles, double duration);
     void accumulate_charge(std::span<const poisson_carrier_charge> particles, double duration);
-    void update_if_due(bool final_step, const std::function<void(double)>& before_solve = {});
+    void update_if_due(bool final_step, const std::function<void(double)>& before_solve = {}, double time_s = 0);
+    const device::ContactVoltages& applied_voltages() const;
 
  private:
     struct implementation;

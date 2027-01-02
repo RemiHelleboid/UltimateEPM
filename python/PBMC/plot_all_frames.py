@@ -59,7 +59,7 @@ def parse_arguments() -> argparse.Namespace:
         default="png",
         help="Output directory created inside each visualization directory (default: png).",
     )
-    parser.add_argument("--field", default="PoissonSolution", help="Mesh point-data field.")
+    parser.add_argument("--field", default="potential_V", help="Mesh point-data field.")
     parser.add_argument(
         "--particle-field",
         default="particle_type",

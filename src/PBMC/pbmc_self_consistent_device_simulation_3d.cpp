@@ -68,8 +68,7 @@ void self_consistent_device_pbmc_simulation_3d::initialize_contact_elements() {
             throw std::runtime_error("Cannot find contact region '" + contact_name + "'.");
         }
         const auto&                                 contact_vertex_indices = contact_region->get_unique_vertices();
-        std::vector<std::shared_ptr<mesh::element>> contact_elements;
-        contact_elements.reserve(element_indices.size());
+        bool has_contact_cells = false;
 
         for (const auto element_index : element_indices) {
             if (element_index >= list_bulk_elements.size()) {
@@ -102,7 +101,7 @@ void self_consistent_device_pbmc_simulation_3d::initialize_contact_elements() {
                                          "'.");
             }
 
-            contact_elements.push_back(element);
+            has_contact_cells = true;
             m_list_element_contact.push_back(element_index);
             m_list_element_contact_ptr.push_back(element);
             m_list_element_contact_owner_index.push_back(contact_index);
@@ -111,8 +110,8 @@ void self_consistent_device_pbmc_simulation_3d::initialize_contact_elements() {
             m_list_element_contact_face_vertices.push_back(std::move(contact_face_vertices));
         }
 
-        if (!contact_elements.empty()) {
-            update_built_in_contact_voltage_offset(contact_name, contact_elements);
+        if (has_contact_cells) {
+            update_built_in_contact_voltage_offset(contact_name);
         }
     }
 }
@@ -569,17 +568,7 @@ void self_consistent_device_pbmc_simulation_3d::run_self_consistent_transport_si
         fmt::print("Poisson frequency: {}\n", poisson_frequency());
     }
 
-    double accumulator_ramo_current_electron       = 0.0;
-    double accumulator_ramo_current_hole           = 0.0;
-    double ramo_current_electron                   = 0.0;
-    double ramo_current_hole                       = 0.0;
-    double ramo_current                            = 0.0;
-    double accumulator_probe_ramo_current_electron = 0.0;
-    double accumulator_probe_ramo_current_hole     = 0.0;
-    double probe_ramo_current_electron             = 0.0;
-    double probe_ramo_current_hole                 = 0.0;
-    double probe_ramo_current                      = 0.0;
-
+    double circuit_current_sum = 0.0;
     std::size_t poisson_sample_count = 0;
 
     const auto export_frame = [&](bool final = false) {
@@ -607,45 +596,21 @@ void self_consistent_device_pbmc_simulation_3d::run_self_consistent_transport_si
             ++poisson_sample_count;
         }
 
-        const auto currents = compute_ramo_currents(true, true);
-        if (common_options().m_frozen_field_mode) {
-            ramo_current_electron = currents.electron;
-            ramo_current_hole     = currents.hole;
-            ramo_current          = currents.electron + currents.hole - common_options().m_background_ramo_current_A;
-            probe_ramo_current_electron = currents.probe_electron;
-            probe_ramo_current_hole     = currents.probe_hole;
-            probe_ramo_current          = currents.probe_electron + currents.probe_hole;
-        } else {
-            accumulator_ramo_current_electron += currents.electron;
-            accumulator_ramo_current_hole += currents.hole;
-            accumulator_probe_ramo_current_electron += currents.probe_electron;
-            accumulator_probe_ramo_current_hole += currents.probe_hole;
+        if (common_options().m_passive_quench_circuit.m_enabled) {
+            const auto circuit = compute_ramo_currents(true, false);
+            circuit_current_sum += circuit.electron + circuit.hole;
         }
-
-        const bool should_update_poisson =
-            !common_options().m_frozen_field_mode && poisson_sample_count == poisson_frequency();
-
-        if (should_update_poisson) {
-            const double poisson_sample_time_s = m_state.m_time_s + m_simulation_options.m_time_step;
-            apply_scheduled_contact_voltage_events(poisson_sample_time_s);
-
+        const bool changed = apply_scheduled_contact_voltage_events(m_state.m_time_s + m_simulation_options.m_time_step);
+        if (changed) m_previous_poisson_solution.resize(0);
+        if (!common_options().m_frozen_field_mode && (changed || poisson_sample_count == poisson_frequency())) {
             const double sample_count = static_cast<double>(poisson_sample_count);
-            ramo_current_electron     = accumulator_ramo_current_electron / sample_count;
-            ramo_current_hole         = accumulator_ramo_current_hole / sample_count;
-            ramo_current              = ramo_current_electron + ramo_current_hole;
-            ramo_current -= common_options().m_background_ramo_current_A;
-            probe_ramo_current_electron             = accumulator_probe_ramo_current_electron / sample_count;
-            probe_ramo_current_hole                 = accumulator_probe_ramo_current_hole / sample_count;
-            probe_ramo_current                      = probe_ramo_current_electron + probe_ramo_current_hole;
-            accumulator_ramo_current_electron       = 0.0;
-            accumulator_ramo_current_hole           = 0.0;
-            accumulator_probe_ramo_current_electron = 0.0;
-            accumulator_probe_ramo_current_hole     = 0.0;
+            const double averaged_current = circuit_current_sum / sample_count - common_options().m_background_ramo_current_A;
+            circuit_current_sum = 0.0;
 
             if (m_simulation_options.m_scheduled_particle_injection.m_done) {
                 const double circuit_dt_s  = m_simulation_options.m_time_step * sample_count;
                 const double sample_time_s = m_state.m_time_s + m_simulation_options.m_time_step;
-                advance_quench_circuit(ramo_current, circuit_dt_s, sample_time_s);
+                advance_quench_circuit(averaged_current, circuit_dt_s, sample_time_s);
             }
 
             add_charges_at_contacts(poisson_sample_count);
@@ -664,6 +629,13 @@ void self_consistent_device_pbmc_simulation_3d::run_self_consistent_transport_si
             }
         }
 
+        const auto currents = compute_ramo_currents(true, true);
+        const double ramo_current_electron = currents.electron;
+        const double ramo_current_hole = currents.hole;
+        const double ramo_current = currents.electron + currents.hole - common_options().m_background_ramo_current_A;
+        const double probe_ramo_current_electron = currents.probe_electron;
+        const double probe_ramo_current_hole = currents.probe_hole;
+        const double probe_ramo_current = currents.probe_electron + currents.probe_hole;
         m_state.m_time_s += m_simulation_options.m_time_step;
         ++m_state.m_iteration;
         update_successful_quench_detection(m_state.m_time_s, impact_events_before_step);

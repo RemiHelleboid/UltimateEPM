@@ -4,6 +4,7 @@
  */
 
 #pragma once
+#include "device_contacts.hpp"
 
 #include <cstddef>
 #include <map>
@@ -18,10 +19,7 @@
 
 namespace uepm::ADMC {
 
-struct scheduled_contact_voltage_event {
-    double                        m_time_s = 0.0;
-    std::map<std::string, double> m_contact_voltages_V;
-};
+using scheduled_contact_voltage_event = device::VoltageEvent;
 
 struct options_self_consistent_device_ADMC_common {
     bool        m_frozen_field_mode = false;
@@ -82,8 +80,7 @@ class self_consistent_device_admc_simulation_2d : public device_admc_simulation 
     void   compute_unitary_potential();
     void   update_self_consistent_potential(bool publish_mesh_functions = true);
     void   initialize_particles_for_self_consistent_run();
-    void   update_built_in_contact_voltage_offset(const std::string&                                 contact_name,
-                                                  const std::vector<std::shared_ptr<mesh::element>>& contact_elements);
+    void   update_built_in_contact_voltage_offset(const std::string& contact_name);
     double contact_voltage_for_poisson(const std::string& contact_name) const;
     bool   apply_scheduled_contact_voltage_events(double time_s);
 

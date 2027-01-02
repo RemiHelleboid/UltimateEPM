@@ -36,6 +36,16 @@ Node schema() {
     const Node full   = defaults(Method::FBMC);
     merge(fields, full);
     fields["output"]["mesh_particle_local_averages"] = true;
+    fields["output"]["visualization"]["mesh"] = YAML::Load(R"(
+electrostatics: true
+doping: true
+materials: true
+weighting_field: true
+charge_density: true
+particle_statistics: true
+carrier_resolved: false
+transport_model_fractions: false
+)");
     fields["hbmc"]                                   = YAML::Load(R"(
 fbmc_region: {x_min_um: 0, x_max_um: 0, y_min_um: 0, y_max_um: 0}
 initial_direction: {x: 0, y: 0, z: 0}
@@ -137,8 +147,7 @@ YAML::Node read_config(Method method, const fs::path& file, const std::vector<st
             }
             override_value(input, assignment);
         }
-        const bool versioned = input["schema_version"].IsDefined();
-        if (versioned && input["schema_version"].as<int>() != 1) {
+        if (input["schema_version"] && input["schema_version"].as<int>() != 1) {
             throw std::invalid_argument("Unsupported device schema_version. Expected 1.");
         }
         check_keys(input, schema());
@@ -148,12 +157,23 @@ YAML::Node read_config(Method method, const fs::path& file, const std::vector<st
                 input["fbmc"]["impurity_scattering_rate_s_1"].as<double>() != 0;
         }
         merge(result, input);
+        result["schema_version"] = 1;
         const auto visualization = result["output"]["visualization"];
         const auto format        = visualization["format"].as<std::string>();
         if (format != "ascii" && format != "binary") {
             throw std::invalid_argument("output.visualization.format must be ascii or binary");
         }
         visualization["x_cut"].as<bool>();
+        visualization["particles"]["enabled"].as<bool>();
+        const auto preset = visualization["preset"].as<std::string>();
+        if (preset != "minimal" && preset != "standard" && preset != "full") {
+            throw std::invalid_argument("output.visualization.preset must be minimal, standard or full");
+        }
+        if (const auto mesh = visualization["mesh"]) {
+            for (const auto& entry : mesh) {
+                entry.second.as<bool>();
+            }
+        }
         if (result["output"]["mesh_particle_local_averages"]) {
             result["output"]["mesh_particle_local_averages"].as<bool>();
         }
@@ -197,7 +217,7 @@ YAML::Node read_config(Method method, const fs::path& file, const std::vector<st
         if (method != Method::FBMC && result["input"]["material"].as<std::string>() != "Si") {
             throw std::invalid_argument("This device solver requires input.material=Si");
         }
-        if (versioned && method == Method::ADMC) {
+        if (method == Method::ADMC) {
             for (auto key : {"impact_ionization", "impurity_scattering"}) {
                 if (result["transport"][key].as<bool>()) {
                     throw std::invalid_argument(std::string("ADMC does not implement transport.") + key);
@@ -235,7 +255,7 @@ YAML::Node read_config(Method method, const fs::path& file, const std::vector<st
                 resolve(result["fbmc"], key, directory);
             }
         }
-        if ((versioned || full_band(method)) && run["output_directory"].as<std::string>().empty()) {
+        if (run["output_directory"].as<std::string>().empty()) {
             const auto name         = method == Method::ADMC   ? "admc"
                                       : method == Method::PBMC ? "pbmc"
                                       : method == Method::MMMC ? "mmmc"
@@ -243,9 +263,7 @@ YAML::Node read_config(Method method, const fs::path& file, const std::vector<st
                                                                : "hbmc";
             run["output_directory"] = std::string("device_") + name + "_output";
         }
-        if (versioned || full_band(method)) {
-            resolve(run, "output_directory", directory);
-        }
+        resolve(run, "output_directory", directory);
         return result;
     } catch (const YAML::Exception& e) {
         throw std::invalid_argument("Could not read " + file.string() + ": " + e.what());

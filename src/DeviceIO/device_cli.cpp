@@ -8,7 +8,6 @@
 #include <iomanip>
 #include <sstream>
 
-#include "device_output.hpp"
 #include "device_particles.hpp"
 
 namespace uepm::device_io {
@@ -120,9 +119,6 @@ int invoke(int argc, const char** argv, Method method, void (*execute)(const Inv
             if (!std::freopen(sink, "w", stdout)) {
                 throw std::runtime_error("Cannot redirect simulation output");
             }
-        }
-        if (run) {
-            resolve_output_directory(method, resolved);
         }
         execute({resolved, command.str(), run, method, fs::absolute(config.getValue()).lexically_normal()});
         if (dump.isSet()) {

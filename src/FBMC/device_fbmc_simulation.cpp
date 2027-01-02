@@ -1,3 +1,4 @@
+#include "fbmc_ramo.hpp"
 #include "device_trajectories.hpp"
 #include "device_particles.hpp"
 #include "device_fbmc_simulation.hpp"
@@ -500,50 +501,32 @@ void device_fbmc_simulation::advance_particles_one_time_step() {
         const bool final_step = !can_advance();
         m_poisson->update_if_due(final_step, [this, final_step](double duration) {
             update_contact_reservoirs(duration, !final_step);
-        });
+        }, m_time_s);
     }
     record_history_sample();
 }
 
-std::pair<double, double> device_fbmc_simulation::compute_ramo_current() const {
-    if (!m_options.m_enable_ramo_current) return {0.0, 0.0};
-    double electron = 0.0;
-    double hole = 0.0;
+RamoCurrents device_fbmc_simulation::ramo_currents() const {
+    RamoCurrents result;
+    if (!m_options.m_enable_ramo_current) return result;
     for (const auto& entry : m_particles) {
+        if (entry.m_collected) continue;
         const auto& state = entry.m_carrier.state();
-        const vector3 weighting = m_options.m_use_constant_ramo_weighting_field
-                                      ? m_options.m_constant_ramo_weighting_field_per_m
-                                      : entry.m_containing_element->interpolate_vector_at_location(
-                                            m_options.m_ramo_weighting_field_name, state.m_position) * 100.0;
-        const double current = entry.m_weight * signed_charge_C(entry.m_carrier.get_type()) *
-                               state.m_velocity.dot(weighting);
-        (entry.m_carrier.get_type() == particle_type::electron ? electron : hole) += current;
+        result.add(m_options, m_device.get_dimension(), *entry.m_containing_element, state.m_position,
+                   state.m_velocity, entry.m_carrier.get_type(), entry.m_weight);
     }
-    return {electron, hole};
+    return result;
+}
+
+std::pair<double, double> device_fbmc_simulation::compute_ramo_current() const {
+    const auto currents = ramo_currents();
+    return {currents.electron, currents.hole};
 }
 
 std::pair<double, double> device_fbmc_simulation::compute_probe_ramo_current() const {
-    if (!m_options.m_enable_ramo_current || !m_options.m_current_probe.m_enabled) {
-        return {0.0, 0.0};
-    }
-    double electron = 0.0;
-    double hole = 0.0;
-    for (const auto& entry : m_particles) {
-        const auto& position = entry.m_carrier.state().m_position;
-        const bool inside = m_device.get_dimension() == 2 ? m_options.m_current_probe.m_box_um.is_inside_2d(position)
-                                                          : m_options.m_current_probe.m_box_um.is_inside(position);
-        if (!inside) {
-            continue;
-        }
-        const vector3 weighting = m_options.m_use_constant_ramo_weighting_field
-                                      ? m_options.m_constant_ramo_weighting_field_per_m
-                                      : entry.m_containing_element->interpolate_vector_at_location(
-                                            m_options.m_ramo_weighting_field_name, position) * 100.0;
-        const double current = entry.m_weight * signed_charge_C(entry.m_carrier.get_type()) *
-                               entry.m_carrier.state().m_velocity.dot(weighting);
-        (entry.m_carrier.get_type() == particle_type::electron ? electron : hole) += current;
-    }
-    return {electron, hole};
+    if (!m_options.m_current_probe.m_enabled) return {};
+    const auto currents = ramo_currents();
+    return {currents.probe_electron, currents.probe_hole};
 }
 
 device_fbmc_history_sample device_fbmc_simulation::current_sample() const {
@@ -569,11 +552,11 @@ device_fbmc_history_sample device_fbmc_simulation::current_sample() const {
                                        ? hole_energy / sample.m_hole_weight
                                        : std::numeric_limits<double>::quiet_NaN();
     sample.m_cumulative_impact_ionization_events = m_statistics.m_impact_ionization_events;
-    std::tie(sample.m_ramo_electron_current_A, sample.m_ramo_hole_current_A) = compute_ramo_current();
-    // std::tie(sample.m_ramo_electron_current_A, sample.m_ramo_hole_current_A) = {0.0, 0.0};
-    const auto probe = compute_probe_ramo_current();
-    sample.m_probe_ramo_electron_A = probe.first;
-    sample.m_probe_ramo_hole_A = probe.second;
+    const auto currents = ramo_currents();
+    sample.m_ramo_electron_current_A = currents.electron;
+    sample.m_ramo_hole_current_A = currents.hole;
+    sample.m_probe_ramo_electron_A = currents.probe_electron;
+    sample.m_probe_ramo_hole_A = currents.probe_hole;
     sample.m_cumulative_collected_contact_charge_C = m_statistics.m_cumulative_collected_charge_C;
     sample.m_cumulative_injected_contact_charge_C = m_statistics.m_cumulative_injected_charge_C;
     return sample;

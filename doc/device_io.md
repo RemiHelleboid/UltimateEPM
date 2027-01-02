@@ -57,31 +57,64 @@ done
 
 The example uses explicit total contact potentials without an extra built-in offset. These short runs check the workflow. Models can use different carrier statistics, current windows and output times. Compare their resolved settings before comparing observables.
 
-## YAML and compatibility
+## YAML settings
 
-Use `schema_version: 1` in new files. Relative inputs and `run.output_directory` are resolved against the source YAML. Without a version, ADMC, PBMC and MMMC keep their historical working-directory-relative output paths. FBMC and HBMC resolve them against the YAML. An explicit `-o` works identically in all five applications. Resolved inputs are absolute, so moving a dump on the same machine preserves the input paths.
+The loader uses schema version 1 when `schema_version` is omitted. All five solvers resolve relative input files and `run.output_directory` against the YAML file. Use `-o` for a path relative to the working directory. A resolved dump includes the selected solver's defaults and overrides. Start with the original input when switching solvers.
 
-Common sections include `input`, `run`, `simulation`, `geometry_2d`, `transport`, `particles`, `contacts` and `output`. Use the template to see the defaults and available options for the selected method.
+Templates, dumps, YAML files and `--set` use the same keys. Retired spellings are rejected. For example, a short simulation with trajectories and no visualization can use these settings.
+
+```yaml
+schema_version: 1
+poisson:
+  enabled: true
+  frequency: 2
+  mixing: {enabled: false, old_solution_fraction: 0.0}
+output:
+  visualization: {enabled: false, frequency: 100}
+  trajectories: {enabled: true}
+```
 
 | Section | Relevant settings |
 |---|---|
+| `simulation` | Duration, time step, temperature, particle limit and geometry substeps. |
+| `geometry_2d` | The physical depth is `effective_depth_um`. |
+| `particles` | Initial counts, positions and optional `initial_state_file`. |
+| `transport` | Scattering, particle creation, energy limits and reflection settings. Put PBMC scattering parameters here. |
+| `contacts` | Map each contact name to a voltage in `voltages_V` and a boolean in `collecting`. |
 | `admc` | The supported silicon mobility model is `arora-canali`. |
-| `pbmc` | PBMC and MMMC can specialize `max_energy_eV`, `gamma_safety_factor`, `gamma_samples`, `scattering_mode`, `impurity_model` and `impurity_screening`. These take precedence over the same fields in `transport`. |
-| `mmmc` | Configure the transport box, inside method, buffer and crossing policy. |
-| `fbmc` | Supply band mesh, rate files, band counts and phonon parameters for FBMC and HBMC. The other methods skip file checks for this section. |
-| `hbmc` | Set `fbmc_region` and optional hybrid initialization parameters. HBMC uses `hbmc.pbmc_parameters` for the PBMC material parameter set. |
+| `mmmc` | Use `transport_bbox_um` and `box_method` to choose the region and its model. |
+| `fbmc` | Band mesh, rate files, band counts, phonon parameters and constant-field options for FBMC and HBMC. |
+| `hbmc` | Full-band region, hybrid initialization and `pbmc_parameters`. |
 
-The following equivalent spellings are accepted. Use only one spelling for a setting, including CLI overrides. Dumps use the established solver keys.
+### Contact voltages and local current
 
-| Grouped spelling | Established spelling |
-|---|---|
-| `poisson.enabled` | Inverse of `simulation.frozen_field_mode` |
-| `poisson.frequency` | `simulation.poisson_frequency` |
-| `poisson.mixing` | `poisson_mixing` |
-| `output.visualization.enabled` | `output.export_time_steps` |
-| `output.visualization.frequency` | `output.export_frequency` |
+All five self-consistent device solvers accept the same silicon contact and probe settings. This excerpt uses the [dynamic nMOS case](../examples/device_simulation/nmos/pbmc/config_nmos_Vg_dynamic.yaml).
 
-A dump contains the selected solver's defaults, input values, active overrides and any retained sections for other models. Use the original common file when changing solvers. A dump is specific to the solver that produced it.
+```yaml
+contacts:
+  voltages_V: {source: 0.0, drain: 0.1, gate: 0.0, body: 0.0}
+  collecting: {source: true, drain: true}
+  ramo_electrode: drain
+  apply_built_in_potential: true
+  built_in_voltage_scale: 1.0
+contact_voltage_schedule:
+  enabled: true
+  events:
+    - {time_s: 2e-12, voltages_V: {gate: 1.0}}
+    - {time_s: 5e-12, voltages_V: {drain: 0.5}}
+current_probe:
+  enabled: true
+  x_min_um: 0.06
+  x_max_um: 0.19
+  y_min_um: 0.08
+  y_max_um: 0.20
+```
+
+Set `apply_built_in_potential` explicitly when comparing solvers. It defaults to true for ADMC, PBMC and MMMC and false for FBMC and HBMC. When enabled, the solver averages doping over silicon cells sharing a face with each collecting contact. It computes a temperature-dependent offset, multiplies it by `built_in_voltage_scale` and adds it to the applied voltage for Poisson. The `voltage_V` column in `contacts.csv` tracks the applied voltage before this offset.
+
+Scheduled voltages replace the named biases and leave other contacts unchanged. Events at zero apply before the initial solve. Later changes take effect at the first transport step boundary at or after the event. A change ends the current Poisson batch early and skips mixing with the previous bias for that solve. Frozen fields cannot follow a voltage schedule. FBMC and HBMC support linear transient Poisson without an external quench circuit.
+
+The Ramo current sums signed particle charge times weight times the dot product of velocity (m/s) and weighting field (1/m). The probe restricts this sum to an inclusive box in µm. In 2D only x and y matter. Both populations of a hybrid simulation contribute. ADMC uses the total displacement velocity, including diffusion. The mesh weighting field is stored internally in 1/cm and converted to 1/m for all methods. Older ADMC results omitted this factor of 100.
 
 ## Output metadata
 
@@ -103,6 +136,23 @@ The version 2 manifest uses `files.history` and `files.contacts` for the shared 
 
 The `results` section distinguishes `requested_final_time_s` and `actual_final_time_s`. The latter can exceed the requested time by a solver step. The solver also reports its final iteration counter and remaining carrier counts. The counter starts at zero on every run. The `software` section records the build type, compiler and optimization settings. Git revision and working tree status describe the checkout at CMake configuration time when available.
 
+The YAML manifest is the only run manifest. It includes mesh dimension, vertex and region counts and method-specific results such as avalanche detection or model transfer counts. Use `files.configuration` for the resolved numerical settings.
+
+## Trajectories and diagnostics
+
+Enable `output.trajectories.enabled` to record every active particle at step zero and after every completed transport step. It defaults to false. Sampling is independent of history and visualization. Files can be large because every active particle contributes one row per step.
+
+| Manifest key | File | Contents |
+|---|---|---|
+| `files.trajectories` | `trajectories/particles.csv` | The [particle columns](#particle-csv-schema) repeated over time. Group by `particle_id` and sort by `time_s`. |
+| `files.trajectory_events` | `trajectories/events.csv` | Step, time in seconds, particle ID, event, source model and destination model. |
+| `files.interface_transfers` | `diagnostics/interface_transfers.csv` | MMMC per-step interface statistics, including attempts, rejections and rapid recrossings. |
+| `files.band_transfers` | `diagnostics/band_transfers.csv` | HBMC individual band transfers, including positions and energies. |
+
+The event table records `initial`, `injection`, `collection`, `transfer`, `scattering` and `impact_ionization` where applicable. A particle that enters and leaves during one step can have events without a corresponding active row. Additional population changes appear as `created` or `removed`. Events carry the completed step's time. Their order within a step does not establish exact collision times. For HBMC crossing times, read the band transfer diagnostics.
+
+The manifest records `trajectory_schema_version`, `results.trajectory_samples` and `results.trajectory_events` when enabled. Hybrid diagnostics are independent of this switch. Use `state/particles.csv` for a population restart.
+
 ## Visualization in ParaView (version 1)
 
 All five device applications use the same settings. For example, this configuration saves every 100th step in binary.
@@ -113,13 +163,43 @@ output:
     enabled: true
     frequency: 100
     format: binary
+    preset: standard
+    particles: {enabled: true}
     x_cut: false
   mesh_particle_local_averages: true
 ```
 
-Choose a positive frequency. Each series includes step zero, each multiple of the frequency and the final step, including early stops. A step appears only once. The default encoding is `ascii`. The `binary` option uses uncompressed appended VTK XML data. Both carry the same arrays. Set `enabled: false` to skip all visualization files while keeping the final particle state and independent history settings.
+Choose a positive frequency. Each series includes step zero, each multiple of the frequency and the final step, including early stops. A step appears only once. The default `binary` encoding uses uncompressed appended VTK XML data. Choose `ascii` for text files with the same arrays. Set `enabled: false` to skip all visualization files while keeping the final particle state and independent history settings.
 
-Run `visualization/open_scene.py` from ParaView's Python shell or open both PVD files together. Keep the subdirectories together when moving a run. The two collections use identical times in seconds and relative frame paths.
+Choose a mesh preset with `output.visualization.preset`.
+
+| Preset | Content |
+|---|---|
+| `minimal` | Electrostatics and deposited electron and hole densities when available |
+| `standard` (default) | Minimal fields plus doping, materials, weighting field, charge densities and combined particle statistics |
+| `full` | Standard fields plus separate electron and hole statistics and hybrid transport fractions |
+
+Override individual groups under `output.visualization.mesh`. For example, this saves a mesh with carrier statistics and skips particle files. The final CSV and trajectories are independent.
+
+```yaml
+output:
+  visualization:
+    preset: standard
+    mesh: {carrier_resolved: true, weighting_field: false}
+    particles: {enabled: false}
+```
+
+Set `output.mesh_particle_local_averages: false` to suppress all three particle statistics groups, including explicit overrides. Set `output.visualization.x_cut: true` to additionally write the native profile at `visualization/mesh/mesh_x_cut_<step>.csv`.
+
+### Watching a running simulation
+
+As soon as the first frame is ready, run `visualization/open_scene.py` in ParaView's Python Shell. The solver updates each PVD index after every complete frame. The scene uses potential when available and falls back to the cell field or another available quantity. To reload the enabled series and jump to their latest shared time, enter this in the same shell.
+
+```python
+refresh_scene()
+```
+
+Refresh is manual. You can also open the two PVD files directly. Keep the subdirectories together when moving a run. The two collections use identical times in seconds and relative frame paths.
 
 | Manifest key | Path in the run directory |
 |---|---|
@@ -127,7 +207,7 @@ Run `visualization/open_scene.py` from ParaView's Python shell or open both PVD 
 | `files.particle_series` | `visualization/particles/particles.pvd` |
 | `files.scene` | `visualization/open_scene.py` |
 
-The manifest records `visualization_schema_version` and `results.visualization_frames`. Each frame pairs `mesh_<step>.vtu` with `particles_<step>.vtp`, using a 12-digit step number. The final frame replaces separate final VTK files. For PNGs, run `python python/PBMC/plot_all_frames.py results` from the repository root, replacing `results` with a run directory or its parent.
+The manifest records `visualization_schema_version: 2` and `results.visualization_frames`. Mesh-only runs omit the particle series. With particles enabled, each frame pairs `mesh_<step>.vtu` with `particles_<step>.vtp`, using a 12-digit step number. The final frame replaces separate final VTK files. For PNGs, run `python python/PBMC/plot_all_frames.py results` from the repository root, replacing `results` with a run directory or its parent.
 
 **Particles.** Each active carrier is a point in µm. Use `particle_index` to track it across frames. The `particle_type` values are 0 for electrons and 1 for holes. The `transport_model` values are 0 for PBMC, 1 for ADMC and 2 for FBMC. Both hybrid solvers include both populations in a single frame. Common arrays include `time_s`, `weight`, `signed_charge_C` (including weight), `velocity_m_per_s`, `electric_field_V_per_m`, `electric_field_norm_V_per_m`, `lattice_temperature_K` and `doping_concentration_cm_3`.
 
@@ -139,7 +219,32 @@ The manifest records `visualization_schema_version` and `results.visualization_f
 
 Unavailable floating-point values are NaN and unavailable indices are −1.
 
-**Mesh.** The VTU contains the solver's native mesh fields and the cell field `electric_field_V_per_m`. By default, `particle_local_*` arrays include count, total weight, weighted means and signed current density in A/m². Energy averages use PBMC and FBMC carriers. Mobility and diffusion averages use ADMC carriers. Current density sums signed, weighted charge times velocity over all active carriers in the cell and divides by cell volume. In 2D the volume uses `geometry_2d.effective_depth_um`. Set `mesh_particle_local_averages: false` to omit the local arrays. Set `x_cut: true` to additionally write `visualization/mesh/mesh_x_cut_<step>.csv`.
+### Device mesh fields (VTU schema 2)
+
+Coordinates are in µm. Each group below corresponds to a boolean override in `output.visualization.mesh`. Solvers omit fields they do not produce. Frozen-field runs can have a cell field without a potential or deposited densities.
+
+| Group | Point arrays |
+|---|---|
+| All presets when deposited | `electron_density_cm_3`, `hole_density_cm_3` |
+| `electrostatics` | `potential_V`, `electric_field_V_per_m`, `electric_field_norm_V_per_m` |
+| `weighting_field` | `weighting_potential`, `weighting_field_1_per_m`, `weighting_field_norm_1_per_m` |
+| `materials` | `lattice_temperature_K` |
+| `doping` | `donor_density_cm_3`, `acceptor_density_cm_3`, `net_doping_cm_3` |
+| `charge_density` | `net_mobile_density_cm_3`, `mobile_charge_density_C_per_m3`, `fixed_charge_density_C_per_m3`, `space_charge_density_C_per_m3` |
+
+Both vector fields are negative gradients. Net doping is donors minus acceptors. Net mobile density is holes minus electrons. Multiplying each by the positive elementary charge and 10⁶ gives fixed and mobile charge in C/m³. Space charge is their sum. Deposited densities follow the Poisson update schedule and may span several transport steps.
+
+| Group | Cell arrays |
+|---|---|
+| `electrostatics` | `cell_electric_field_V_per_m` at the barycenter |
+| `materials` | `region_id`, `material_id`, `relative_permittivity`, `cell_volume_m3` |
+| `particle_statistics` | `particle_count`, `particle_weight_sum`, `mean_energy_eV`, `mean_speed_m_per_s`, `current_density_A_per_m2`, `mean_particle_field_norm_V_per_m`, `mean_mobility_m2_per_V_s`, `mean_diffusion_m2_per_s` |
+| `carrier_resolved` | Each of `electron_` and `hole_` followed by `particle_count`, `weight_sum`, `mean_energy_eV`, `mean_speed_m_per_s`, `mean_velocity_m_per_s` or `current_density_A_per_m2` |
+| `transport_model_fractions` | `pbmc_weight_fraction` with `admc_weight_fraction` for MMMC or `fbmc_weight_fraction` for HBMC |
+
+Region IDs come from the bulk mesh. Material IDs use the [material enumeration](../src/Physics/materials.hpp). Unknown materials have ID −1 and unavailable permittivity is NaN. In 2D the volume uses `geometry_2d.effective_depth_um`.
+
+Cell statistics use the active particles at the frame time. Counts are unweighted. Means and model fractions use particle weights and are NaN when the relevant weight is zero. Energy uses PBMC and FBMC carriers. Mobility and diffusion use ADMC carriers. The particle field statistic averages field magnitudes sampled at particle positions. Current density sums signed, weighted charge times velocity and divides by cell volume. Empty cells have zero current. ADMC velocities include stochastic motion.
 
 ## Particle state and restarts
 

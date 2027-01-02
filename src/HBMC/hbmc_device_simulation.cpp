@@ -671,7 +671,7 @@ void hbmc_device_simulation::update_poisson(bool final_step) {
             };
         }
         m_reservoirs->update(duration, m_config.device.m_options.m_max_number_particles - m_active_count, inject);
-    });
+    }, m_time_s);
 }
 
 void hbmc_device_simulation::finalize_electrostatics() {

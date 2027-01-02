@@ -84,9 +84,6 @@ model is used inside the box:
 - `PBMC`: PBMC inside and ADMC outside;
 - `ADMC`: ADMC inside and PBMC outside.
 
-The legacy `mmmc.pbmc_bbox_um` syntax remains PBMC-inside and cannot be
-combined with `box_method: ADMC`.
-
 An optional outer buffer of width $W$ is configured by
 `mmmc.bbox_buffer_width_um`. Let $d$ be the distance outside the configured
 box, clipped to $[0,W]$, and let $u=d/W$. For a PBMC-inside box, the ADMC
@@ -290,7 +287,7 @@ The code does not currently enforce these inequalities.
 
 == Interface Diagnostics
 
-Every completed MMMC run writes `interface_diagnostics.csv`. Initial policy
+Every completed MMMC run writes `diagnostics/interface_transfers.csv`. Initial policy
 assignment is excluded because assigning the initial population to a model is
 not a physical crossing.
 

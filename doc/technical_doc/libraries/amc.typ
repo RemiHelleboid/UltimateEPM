@@ -681,8 +681,8 @@ default active.
 The paths `input.device_mesh` and `input.material_root` are resolved relative
 to the directory containing the YAML file unless they are absolute. An empty
 `input.material_root` uses the material repository compiled with the project.
-`run.output_directory` is not rebased against the YAML file; a relative output
-directory is interpreted from the process working directory.
+Relative `run.output_directory` paths use the YAML file's directory. The
+`-o` option uses the process working directory.
 
 === Input and run control
 
@@ -704,7 +704,7 @@ directory is interpreted from the process working directory.
    options.],
   [`run.output_directory`], [empty],
   [Directory for history, trajectory, visualization, and manifest outputs. If
-   empty, the runner creates `self_consistent_pbmc_<mesh-stem>`.],
+   empty, the runner creates `device_pbmc_output`.],
   [`run.threads`], [1],
   [Requested OpenMP transport-thread count. It must be strictly positive.
    Changing it also changes the assignment of random streams.],
@@ -732,12 +732,12 @@ directory is interpreted from the process working directory.
   [Hard upper bound on the number of active numerical particles. The
    simulation rejects further growth rather than allowing unbounded avalanche
    multiplication. It must be non-zero.],
-  [`simulation.poisson_frequency`], [10],
+  [`poisson.frequency`], [5],
   [Number of transport steps between self-consistent Poisson updates. It must
    be at least one.],
-  [`simulation.frozen_field_mode`], [`false`],
-  [Shared PBMC, ADMC, and MMMC mode that forces the physical electric field to
-   zero and disables charge deposition and transient Poisson updates. The Ramo
+  [`poisson.enabled`], [`true`],
+  [Set to `false` for a frozen zero field in PBMC, ADMC and MMMC.
+   This disables charge deposition and transient Poisson updates. The Ramo
    weighting field remains available for current calculation.],
   [`simulation.stop_when_no_electrons`], [`true`],
   [Stop when no electron remains in the device, subject to pending scheduled
@@ -897,12 +897,12 @@ has been performed, its internal `done` state prevents reinjection.
   columns: (1.65fr, 0.75fr, 2.6fr),
   align: (left, center, left),
   table.header([YAML key], [Default], [Meaning]),
-  [`output.keep_particle_history`], [`false`],
-  [Store complete per-particle trajectories and export them after the run.
+  [`output.trajectories.enabled`], [`false`],
+  [Stream trajectories and events to two shared CSV files.
    This can consume substantial memory and storage for large avalanches.],
-  [`output.export_time_steps`], [`false`],
+  [`output.visualization.enabled`], [`true`],
   [Periodically export particle and mesh snapshots for visualization.],
-  [`output.export_frequency`], [100],
+  [`output.visualization.frequency`], [1000],
   [Number of transport iterations between snapshot exports. It must be
    strictly positive, even when periodic export is disabled.],
   [`output.contact_current_window_s`], [0.1 ps],
@@ -1021,9 +1021,10 @@ simulation:
   time_step_s: 1e-15
   temperature_K: 300
   max_particles: 1000000000
-  poisson_frequency: 10
-  frozen_field_mode: false
   stop_when_no_electrons: true
+poisson:
+  frequency: 10
+  enabled: true
 transport:
   max_energy_eV: 10
   gamma_safety_factor: 1.2
@@ -1066,9 +1067,8 @@ scheduled_injection:
   type: electron
   weight: 1
 output:
-  keep_particle_history: false
-  export_time_steps: false
-  export_frequency: 100
+  trajectories: {enabled: false}
+  visualization: {enabled: false, frequency: 100}
   contact_current_window_s: 1e-13
 quench_circuit:
   enabled: true

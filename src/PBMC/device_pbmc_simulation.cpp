@@ -1,3 +1,4 @@
+#include "ramo_current.hpp"
 /**
  * @file device_pbmc_simulation.cpp
  * @author remzerrr (remi.helleboid@gmail.com)
@@ -815,9 +816,8 @@ double device_pbmc_simulation::compute_ramo_current_for_particle(const pbmc_part
     }
     const auto weighting_field_m =
         get_RamoUnitaryElectricField_at_position(position, particle.get_containing_element());
-    double current_contribution = scale_factor * particle.weight() * particle.get_signed_charge() *
-                                  particle.state().velocity.dot(weighting_field_m);
-    return current_contribution;
+    return device::ramo_current_A(particle.weight() * particle.get_signed_charge(),
+                                  particle.state().velocity, weighting_field_m, scale_factor);
 }
 
 std::pair<double, double> device_pbmc_simulation::compute_ramo_current() const {
@@ -840,18 +840,16 @@ device_pbmc_simulation::ramo_current_components device_pbmc_simulation::compute_
             position.to_2d_inplace();
         }
 
-        const bool inside_probe =
-            current_probe_enabled &&
-            ((m_dimension == 2) ? m_simulation_options.m_current_probe.m_box_um.is_inside_2d(position)
-                                : m_simulation_options.m_current_probe.m_box_um.is_inside(position));
+        const bool inside_probe = include_probe_currents &&
+            device::inside_probe(m_simulation_options.m_current_probe.m_box_um, position, m_dimension);
         if (!include_full && !(include_probe_currents && inside_probe)) {
             continue;
         }
 
         const auto weighting_field_m =
             get_RamoUnitaryElectricField_at_position(position, particle->get_containing_element());
-        const auto current = scale_factor * particle->weight() * particle->get_signed_charge() *
-                             particle->state().velocity.dot(weighting_field_m);
+        const auto current = device::ramo_current_A(particle->weight() * particle->get_signed_charge(),
+                                                     particle->state().velocity, weighting_field_m, scale_factor);
 
         if (particle->type() == particle_type::electron) {
             if (include_full) {
@@ -928,8 +926,10 @@ void device_pbmc_simulation::transport_particles_one_time_step() {
     for (std::size_t particle_index = 0; particle_index < m_scattering_events_scratch.size(); ++particle_index) {
         auto &particle = *m_list_particles[particle_index];
         const auto channel = m_scattering_events_scratch[particle_index];
-        if (m_trajectories && channel!=scattering_event::self_scattering)
-            m_trajectories->scatter(particle.index(),device_io::Transport::PBMC,channel==scattering_event::impact_ionization);
+        if (m_trajectories && channel && *channel != scattering_event::self_scattering) {
+            m_trajectories->scatter(particle.index(), device_io::Transport::PBMC,
+                                    *channel == scattering_event::impact_ionization);
+        }
         if (channel == scattering_event::impact_ionization) {
             record_impact_pair(particle.state().position, particle.weight(), m_state.m_time_s + dt);
         }

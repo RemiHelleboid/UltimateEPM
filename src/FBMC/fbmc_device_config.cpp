@@ -1,6 +1,7 @@
 #include <stdexcept>
 
 #include "device_config.hpp"
+#include "device_values.hpp"
 #include "fbmc_device_runner.hpp"
 
 namespace uepm::fbmc {
@@ -189,13 +190,22 @@ fbmc_device_run_config parse_fbmc_device_config(const YAML::Node& root) {
         }
     }
     config.m_options.m_contact_current_window_s = read(output, "contact_current_window_s", fbmc ? 1.0e-13 : 0.0);
+    if (config.m_frozen_field_mode && read(root["contact_voltage_schedule"], "enabled", false)) {
+        throw std::invalid_argument("Frozen field mode is incompatible with scheduled contact voltages.");
+    }
     if (!config.m_frozen_field_mode) {
         const auto mode = read(root["poisson"], "mode", std::string{"linear_transient"});
-        if (mode != "linear_transient" || read(root["contact_voltage_schedule"], "enabled", false) ||
-            read(root["quench_circuit"], "enabled", false) || read(contacts, "apply_built_in_potential", false)) {
-            throw std::invalid_argument(
-                "Self-consistent FBMC supports linear_transient and fixed total contact voltages. "
-                "Disable the voltage schedule, quench circuit, and automatic built-in offsets.");
+        if (mode != "linear_transient" || read(root["quench_circuit"], "enabled", false)) {
+            throw std::invalid_argument("Self-consistent FBMC requires linear_transient without a quench circuit.");
+        }
+        config.m_poisson.schedule = device_io::parse_contact_voltage_schedule<device::VoltageEvent>(root);
+        if (read(contacts, "apply_built_in_potential", false)) {
+            if (config.m_material_symbol != "Si" && config.m_material_symbol != "Silicon") {
+                throw std::invalid_argument("Automatic built-in offsets require silicon");
+            }
+            config.m_poisson.built_in_contacts = config.m_collecting_contacts;
+            config.m_poisson.temperature_K = config.m_options.m_lattice_temperature_K;
+            config.m_poisson.built_in_scale = read(contacts, "built_in_voltage_scale", 1.0);
         }
         if (config.m_options.m_use_constant_electric_field) {
             throw std::invalid_argument("Set fbmc.use_constant_field to false for self-consistent FBMC");
@@ -217,6 +227,14 @@ fbmc_device_run_config parse_fbmc_device_config(const YAML::Node& root) {
             config.m_poisson.old_potential_fraction = read(mixing, "old_solution_fraction", 0.0);
         }
         config.m_poisson.validate();
+    }
+    if (!config.m_frozen_field_mode && !config.m_poisson.ramo_electrode.empty() &&
+        !config.m_options.m_use_constant_ramo_weighting_field) {
+        config.m_options.m_enable_ramo_current = true;
+        config.m_options.m_ramo_weighting_field_name = "RamoUnitaryPotential_gradient";
+    }
+    if (config.m_options.m_current_probe.m_enabled && !config.m_options.m_enable_ramo_current) {
+        throw std::invalid_argument("current_probe requires contacts.ramo_electrode with Poisson or fbmc.ramo_current");
     }
     config.m_options.validate();
     if (config.m_device_mesh_file.empty() || config.m_bz_mesh_file.empty()) {

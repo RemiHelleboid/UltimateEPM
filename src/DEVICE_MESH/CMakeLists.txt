@@ -20,6 +20,7 @@ set(HEADER_FILES_LIBMESH
     "grid_data.hpp"
     "device.hpp"
     "contact.hpp"
+    "device_contacts.hpp"
     "boundary_reflection.hpp"
     )
 
@@ -36,6 +37,7 @@ set(SOURCE_FILES_LIBMESH
     "writer.cpp"
     "quadtree_node.cpp"
     "device.cpp"
+    "device_contacts.cpp"
     "octree_node.cpp")
 
 # Add the STF library for reading STF files

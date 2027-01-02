@@ -1,8 +1,6 @@
 #pragma once
 
-#include "device_config.hpp"
-
 namespace uepm::device_io {
-// Normalize the output path once, before passing it to the native solver.
-void resolve_output_directory(Method method, YAML::Node config);
+inline constexpr auto interface_file = "diagnostics/interface_transfers.csv";
+inline constexpr auto band_file = "diagnostics/band_transfers.csv";
 }  // namespace uepm::device_io

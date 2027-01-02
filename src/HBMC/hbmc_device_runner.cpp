@@ -1,4 +1,6 @@
+#include "fbmc_ramo.hpp"
 #include "device_visualization.hpp"
+#include "device_output.hpp"
 #include "device_trajectories.hpp"
 #include "device_history.hpp"
 #include "hbmc_device_simulation.hpp"
@@ -140,7 +142,7 @@ void write_particles(const hbmc_device_simulation& simulation, device_io::Partic
 }
 
 void write_csv_results(const std::filesystem::path& directory, const hbmc_device_simulation& simulation) {
-    auto transfers = open_output(directory / "diagnostics/band_transfers.csv");
+    auto transfers = open_output(directory / device_io::band_file);
     transfers << "particle_index,weight,time_s,x_um,y_um,z_um,source,destination,source_energy_eV,"
                  "destination_energy_eV,particle_type\n";
     for (const auto& transfer : simulation.transfers()) {
@@ -239,6 +241,7 @@ device_io::RunResult run_hbmc_device(const hbmc_device_config& input_config, dev
     struct species_counts { std::size_t pbmc{}, fbmc{}, collected{}; double weight{}, energy{}; };
     species_counts electrons, holes;
     const auto record = [&] {
+        fbmc::RamoCurrents currents;
         electrons = {};
         holes = {};
         for (const auto& carrier : simulation.carriers()) {
@@ -248,6 +251,10 @@ device_io::RunResult run_hbmc_device(const hbmc_device_config& input_config, dev
                 continue;
             }
             const auto snapshot = carrier.snapshot();
+            if (writer && options.m_enable_ramo_current) {
+                currents.add(options, mesh->get_dimension(), *carrier.element, snapshot.position_um,
+                             snapshot.velocity_m_per_s, carrier.type, carrier.weight);
+            }
             if (snapshot.full_band) ++count.fbmc;
             else ++count.pbmc;
             count.weight += carrier.weight;
@@ -264,8 +271,16 @@ device_io::RunResult run_hbmc_device(const hbmc_device_config& input_config, dev
             if (electrons.weight > 0) row.electron_energy_eV = electrons.energy / electrons.weight;
             if (holes.weight > 0) row.hole_energy_eV = holes.energy / holes.weight;
             row.impact_events = simulation.impact_ionization_events();
+            if (options.m_enable_ramo_current) {
+                row.ramo_electron_A = currents.electron;
+                row.ramo_hole_A = currents.hole;
+                if (options.m_current_probe.m_enabled) {
+                    row.probe_electron_A = currents.probe_electron;
+                    row.probe_hole_A = currents.probe_hole;
+                }
+            }
             if (self_consistent) {
-                for (const auto& [name, voltage] : device_config.m_poisson.contact_voltages_V) row.contacts[name].voltage_V = voltage;
+                for (const auto& [name, voltage] : simulation.applied_voltages()) row.contacts[name].voltage_V = voltage;
             }
             for (const auto& [name, charge] : simulation.contact_charges()) row.contacts[name].charge = charge;
             const auto times = simulation.compute_times();

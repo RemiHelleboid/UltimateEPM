@@ -1,6 +1,7 @@
 # Complete PBMC device simulation configuration
 # Override settings with --set path.to.setting=value or --set path.to.setting value.
 # Relative input paths are resolved from this file's directory.
+schema_version: 1
 input:
   device_mesh: pn_2d.msh
   material_root: ""

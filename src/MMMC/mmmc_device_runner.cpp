@@ -9,6 +9,7 @@
  *
  */
 
+#include "device_output.hpp"
 #include "device_particles.hpp"
 #include "mmmc_device_runner.hpp"
 
@@ -121,7 +122,7 @@ device_io::RunResult run_self_consistent_device_mmmc_simulation(const self_consi
     fmt::print("Wrote {}\n", final_particle_state_file);
 
     const std::string interface_diagnostics_file =
-        (std::filesystem::path(output_dir) / "diagnostics/interface_transfers.csv").string();
+        (std::filesystem::path(output_dir) / device_io::interface_file).string();
     simulation.export_interface_diagnostics_csv(interface_diagnostics_file);
     fmt::print("Wrote {}\n", interface_diagnostics_file);
     fmt::print("Remaining electrons: {}\n", simulation.get_total_number_electrons());

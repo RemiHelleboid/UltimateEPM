@@ -21,11 +21,18 @@ Open `build/examples/band_structure/silicon/bands.png` under the repository root
 | How does silicon respond to light? | [Dielectric function](dielectric_function/) | Real and imaginary parts of ε |
 | How do electrons move in a uniform field? | [Bulk transport](bulk/) | ADMC, PBMC and FBMC observables |
 | How do carriers cross a junction? | [PN junction](device_simulation/pn_junction/) | Particle counts, current and hybrid model transfers |
-| What changes when the gate switches? | [nMOS](device_simulation/nmos/pbmc/) | Time-dependent terminal currents |
+| What changes when the gate switches? | [nMOS](device_simulation/nmos/) | Time-dependent terminal currents |
 
-Run each `run.sh` with Bash. The scripts locate the repo from their own path. For a different build, export `UEPM_APPS_DIR` with an absolute path to its `apps` directory. The band and scattering calculations use `NTHREADS` where supported.
+Run each `run.sh` with Bash. The scripts locate the repo from their own path. The launchers call commands such as `device_pbmc.epm` directly. They search `UEPM_APPS_DIR` first when set, then your `PATH`, then the repository’s `build/apps`. To select one build for the examples and your own commands, run this from the repository root.
 
-Quick runs put generated files under `build/examples/` and reuse that location on subsequent runs. Copy any results you want to keep before rerunning. The longer FBMC and HBMC junction workflows require a **new** run directory. The full nMOS runs can take about an hour each.
+```bash
+export PATH="$PWD/build/apps:$PATH"
+device_pbmc.epm --help
+```
+
+The band and scattering calculations use `NTHREADS` where supported.
+
+Quick runs put generated files under `build/examples/` and reuse that location on subsequent runs. Copy any results you want to keep before rerunning. The longer FBMC and HBMC junction workflows require a **new** run directory. Full nMOS runs can take hours, especially with full-band transport.
 
 ## Additional resources
 
